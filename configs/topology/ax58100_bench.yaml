@@ -1,0 +1,22 @@
+# Phase 1 桌面联调拓扑配置（STM32H750 + AX58100 单从站测试台）
+interface: eth0
+cycle_us: 1000            # 1 kHz EtherCAT 周期
+watchdog_timeout_ms: 20   # 20 ms 未刷新控制指令自动置零力矩
+
+slaves:
+  - name: h750_ax58100_bench
+    position: 0
+    # 与实际 AX58100 ESI XML 对齐后填写
+    vendor_id: 0x00000B95
+    product_code: 0x00058100
+    tasks:
+      - name: test_motor_1
+        kind: dji_m3508
+        bus: 0
+        can_id: 0x201
+        pdo_slot: 0
+      - name: onboard_imu
+        kind: imu
+        bus: 0
+        can_id: 0x301
+        pdo_slot: 1

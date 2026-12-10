@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    # ===== 第一阶段（打通硬件：STM32H750 + AX58100 1kHz 收发与点动）=====
+    "crates/aim-ecat-protocol",
+    "crates/aim-ecat-master",
+    "apps/ecat-cli",
+
+    # ===== 第二阶段（兼容战队：原地替代 C++ EcatV2_Master）=====
+    # "bridges/aim-bridge-ros2",
+    # "apps/ecat-daemon",
+
+    # ===== 第三阶段（纯 Rust 电控 & 多语言扩展）=====
+    # "crates/aim-ctrl-core",
+    # "apps/robot-infantry",
+    # "bridges/aim-bridge-ipc",
+    # "bridges/aim-ffi-c",
+    # "bridges/aim-ffi-py",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["AIM Robotics Team"]
+
+[workspace.dependencies]
+# Internal crates (Phase 1)
+aim-ecat-protocol = { path = "crates/aim-ecat-protocol" }
+aim-ecat-master = { path = "crates/aim-ecat-master" }
+
+# Serialization & Config
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+serde_yaml = "0.9"
+
+# Error handling & Logging
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# CLI
+clap = { version = "4.5", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = "warn"

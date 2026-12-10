@@ -1,0 +1,21 @@
+/target
+Cargo.lock
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated FFI headers & Python artifacts
+bridges/aim-ffi-c/include/*.h
+*.so
+*.dll
+*.dylib
+*.pyd
+__pycache__/
+*.egg-info/
+.venv/
+
+# C++ build directories
+examples/**/build/

@@ -1,0 +1,19 @@
+[package]
+name = "ecat-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ecat-cli"
+path = "src/main.rs"
+
+[dependencies]
+aim-ecat-master = { workspace = true }
+aim-ecat-protocol = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

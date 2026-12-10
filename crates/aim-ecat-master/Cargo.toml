@@ -1,0 +1,18 @@
+[package]
+name = "aim-ecat-master"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Enable real ethercrab hardware backend on Linux/NIC deployments
+# ethercrab = ["dep:ethercrab"]
+
+[dependencies]
+aim-ecat-protocol = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
