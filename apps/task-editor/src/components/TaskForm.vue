@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
-  CONNECTION_LOST_OPTIONS,
   DD_BAUDRATE_OPTIONS,
   DD_CONTROL_TYPE_OPTIONS,
   DJI_CONTROL_TYPE_OPTIONS,
@@ -28,6 +27,8 @@ const props = defineProps<{
   moduleType: ModuleTypeCode
 }>()
 
+const showRos2Schema = ref(false)
+
 const meta = computed(() => TASK_CATALOG[props.task.typeId])
 const moduleSpec = computed(() => MODULE_SPECS[props.moduleType])
 const forcedCanInst = computed(() => moduleSpec.value.forcedCanInst)
@@ -47,587 +48,1010 @@ function autoFillDjiReportIds(task: DjiMotorTask) {
 </script>
 
 <template>
-  <div class="task-form-root">
-    <div v-if="meta.docUrl" class="doc-banner">
-      <span>参考协议文档：</span>
-      <a :href="meta.docUrl" target="_blank" rel="noopener noreferrer">
-        {{ meta.docLabel || meta.docUrl }} ↗
-      </a>
-    </div>
-
-    <div class="form-section">
-      <div class="section-caption">任务基础与断线保护 (Task Configuration)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item v-if="meta.hasRead" label="断线遥测策略 (Report Lost Action)">
-          <el-select v-model="task.connectionLostReadAction" style="width: 100%">
-            <el-option
-              v-for="opt in CONNECTION_LOST_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item v-if="meta.hasWrite" label="断线控制策略 (Control Lost Action)">
-          <el-select v-model="task.connectionLostWriteAction" style="width: 100%">
-            <el-option
-              v-for="opt in CONNECTION_LOST_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item
-          v-if="
-            task.typeId === TaskTypeId.DjiMotor ||
-            task.typeId === TaskTypeId.DmMotor ||
-            task.typeId === TaskTypeId.LkMotor ||
-            task.typeId === TaskTypeId.DdMotor
-          "
-          label="控制周期 Control Period (ms)"
-        >
-          <el-input-number
-            v-model="task.controlPeriod"
-            :min="1"
-            :max="1000"
-            controls-position="right"
-            style="width: 100%"
-          />
-        </el-form-item>
-      </el-form>
-    </div>
-
+  <div class="tf-root">
+    <!-- Hardware / Bus Parameters -->
     <!-- DJI Motor -->
-    <div v-if="task.typeId === TaskTypeId.DjiMotor" class="form-section">
-      <div class="section-caption">CAN 与大疆电机组配置 (DJI Motor 0x05)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="CAN 总线实例">
-          <el-radio-group v-model="task.canInst" :disabled="Boolean(forcedCanInst)">
-            <el-radio-button :value="1">
-              {{ forcedCanInst === 1 ? 'CAN1 (JC6E80 MCAN6)' : 'CAN1' }}
-            </el-radio-button>
-            <el-radio-button :value="2">CAN2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
+    <section v-if="task.typeId === TaskTypeId.DjiMotor" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">CAN 总线与电机组</span>
+        <div class="tf-head-actions">
+          <a
+            v-if="meta.docUrl"
+            :href="meta.docUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="doc-link"
+          >
+            {{ meta.docLabel }} ↗
+          </a>
+        </div>
+      </div>
 
-        <el-form-item label="控制帧 CAN Packet ID">
-          <div class="inline-row">
-            <el-select v-model="task.canPacketId" style="flex: 1">
-              <el-option
-                v-for="opt in DJI_PACKET_ID_OPTIONS"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
-            <el-button type="primary" plain @click="autoFillDjiReportIds(task)">
-              自动填充反馈 ID
-            </el-button>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">CAN 实例</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 1 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 1"
+            >
+              {{ forcedCanInst === 1 ? 'CAN1 · MCAN6' : 'CAN1' }}
+            </button>
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 2 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 2"
+            >
+              CAN2
+            </button>
           </div>
-        </el-form-item>
-      </el-form>
+        </div>
 
-      <div class="motor-slots">
+        <div class="tf-field">
+          <label class="tf-label">控制周期 (ms)</label>
+          <input
+            v-model.number="task.controlPeriod"
+            type="number"
+            min="1"
+            max="1000"
+            class="field-input mono"
+          />
+        </div>
+
+        <div class="tf-field tf-field-wide">
+          <label class="tf-label">控制帧 Packet ID</label>
+          <div class="inline-row">
+            <select v-model.number="task.canPacketId" class="field-select mono">
+              <option v-for="opt in DJI_PACKET_ID_OPTIONS" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </option>
+            </select>
+            <button type="button" class="btn" @click="autoFillDjiReportIds(task)">
+              填充反馈 ID
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="motor-list">
         <div
           v-for="(slot, idx) in task.motors"
           :key="idx"
-          class="motor-slot-card"
-          :class="{ 'slot-disabled': !slot.enabled }"
+          class="motor-row-card"
+          :class="{ 'is-off': !slot.enabled }"
         >
-          <div class="slot-header">
-            <div class="slot-title">
-              <el-switch v-model="slot.enabled" size="small" />
-              <strong>Motor {{ idx + 1 }}</strong>
-              <el-tag v-if="slot.enabled" size="small" type="warning" effect="plain">
-                Tx 9B / Rx 3B
-              </el-tag>
-              <el-tag v-else size="small" type="info" effect="plain">未启用</el-tag>
+          <div class="motor-row-top">
+            <div class="motor-slot-id">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="slot.enabled"
+                class="ui-switch"
+                :class="{ 'is-on': slot.enabled }"
+                @click="slot.enabled = !slot.enabled"
+              />
+              <span class="mono slot-name">M{{ idx + 1 }}</span>
+              <span v-if="slot.enabled" class="chip chip-rx mono">Tx 9B / Rx 3B</span>
+              <span v-else class="slot-off-txt">未启用</span>
             </div>
-          </div>
 
-          <div v-if="slot.enabled" class="slot-body">
-            <el-form label-position="top" size="small" class="form-grid-compact">
-              <el-form-item label="反馈 CAN ID">
-                <HexInput v-model="slot.can_id" :min-digits="3" />
-              </el-form-item>
-              <el-form-item label="控制模式 (Control Type)">
-                <el-select v-model="slot.control_type" style="width: 100%">
-                  <el-option
+            <div v-if="slot.enabled" class="motor-inline-controls">
+              <div class="compact-field">
+                <span class="compact-lbl">反馈 ID</span>
+                <HexInput v-model="slot.can_id" :min-digits="3" class="hex-sm" />
+              </div>
+              <div class="compact-field compact-ctrl">
+                <span class="compact-lbl">模式</span>
+                <select v-model.number="slot.control_type" class="field-select">
+                  <option
                     v-for="opt in DJI_CONTROL_TYPE_OPTIONS"
                     :key="opt.value"
-                    :label="opt.label"
                     :value="opt.value"
-                  />
-                </el-select>
-              </el-form-item>
-            </el-form>
-
-            <div v-if="slot.control_type === 2 || slot.control_type === 3" class="pid-box">
-              <div class="pid-title">速度环 Speed PID (SDO +20B)</div>
-              <div class="pid-grid">
-                <label><span>Kp</span><el-input-number v-model="slot.speed_pid.kp" :step="0.5" size="small" controls-position="right" /></label>
-                <label><span>Ki</span><el-input-number v-model="slot.speed_pid.ki" :step="0.1" size="small" controls-position="right" /></label>
-                <label><span>Kd</span><el-input-number v-model="slot.speed_pid.kd" :step="0.1" size="small" controls-position="right" /></label>
-                <label><span>MaxOut</span><el-input-number v-model="slot.speed_pid.max_out" :step="500" size="small" controls-position="right" /></label>
-                <label><span>MaxIOut</span><el-input-number v-model="slot.speed_pid.max_iout" :step="100" size="small" controls-position="right" /></label>
-              </div>
-            </div>
-
-            <div v-if="slot.control_type === 3" class="pid-box">
-              <div class="pid-title">角度环 Angle PID (SDO +20B)</div>
-              <div class="pid-grid">
-                <label><span>Kp</span><el-input-number v-model="slot.angle_pid.kp" :step="0.5" size="small" controls-position="right" /></label>
-                <label><span>Ki</span><el-input-number v-model="slot.angle_pid.ki" :step="0.1" size="small" controls-position="right" /></label>
-                <label><span>Kd</span><el-input-number v-model="slot.angle_pid.kd" :step="0.1" size="small" controls-position="right" /></label>
-                <label><span>MaxOut</span><el-input-number v-model="slot.angle_pid.max_out" :step="500" size="small" controls-position="right" /></label>
-                <label><span>MaxIOut</span><el-input-number v-model="slot.angle_pid.max_iout" :step="100" size="small" controls-position="right" /></label>
+                  >
+                    {{ opt.label }}
+                  </option>
+                </select>
               </div>
             </div>
           </div>
+
+          <!-- PID Matrix -->
+          <div
+            v-if="slot.enabled && (slot.control_type === 2 || slot.control_type === 3)"
+            class="pid-table-wrap"
+          >
+            <table class="pid-table">
+              <thead>
+                <tr>
+                  <th>闭环</th>
+                  <th>Kp</th>
+                  <th>Ki</th>
+                  <th>Kd</th>
+                  <th>MaxOut</th>
+                  <th>MaxIOut</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="pid-loop-cell mono">Speed <span class="pid-bytes">+20B</span></td>
+                  <td><input v-model.number="slot.speed_pid.kp" type="number" step="0.5" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.speed_pid.ki" type="number" step="0.1" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.speed_pid.kd" type="number" step="0.1" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.speed_pid.max_out" type="number" step="500" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.speed_pid.max_iout" type="number" step="100" class="pid-input mono" /></td>
+                </tr>
+                <tr v-if="slot.control_type === 3">
+                  <td class="pid-loop-cell mono">Angle <span class="pid-bytes">+20B</span></td>
+                  <td><input v-model.number="slot.angle_pid.kp" type="number" step="0.5" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.angle_pid.ki" type="number" step="0.1" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.angle_pid.kd" type="number" step="0.1" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.angle_pid.max_out" type="number" step="500" class="pid-input mono" /></td>
+                  <td><input v-model.number="slot.angle_pid.max_iout" type="number" step="100" class="pid-input mono" /></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
 
     <!-- DM Motor -->
-    <div v-else-if="task.typeId === TaskTypeId.DmMotor" class="form-section">
-      <div class="section-caption">CAN 与达妙电机配置 (DM Motor 0x0C)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="CAN 总线实例">
-          <el-radio-group v-model="task.canInst" :disabled="Boolean(forcedCanInst)">
-            <el-radio-button :value="1">CAN1</el-radio-button>
-            <el-radio-button :value="2">CAN2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="控制模式 (Control Type)">
-          <el-select v-model="task.controlType" style="width: 100%">
-            <el-option
-              v-for="opt in DM_CONTROL_TYPE_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="电机 CAN ID (Slave ID)">
+    <section v-else-if="task.typeId === TaskTypeId.DmMotor" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">CAN 与达妙电机参数</span>
+        <a
+          v-if="meta.docUrl"
+          :href="meta.docUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="doc-link"
+        >
+          {{ meta.docLabel }} ↗
+        </a>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">CAN 实例</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 1 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 1"
+            >
+              CAN1
+            </button>
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 2 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 2"
+            >
+              CAN2
+            </button>
+          </div>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">控制周期 (ms)</label>
+          <input v-model.number="task.controlPeriod" type="number" min="1" max="1000" class="field-input mono" />
+        </div>
+
+        <div class="tf-field tf-field-wide">
+          <label class="tf-label">控制模式</label>
+          <select v-model.number="task.controlType" class="field-select">
+            <option v-for="opt in DM_CONTROL_TYPE_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">电机 CAN ID (Slave)</label>
           <HexInput v-model="task.canId" :min-digits="2" />
-        </el-form-item>
-        <el-form-item label="主站反馈 ID (Master ID)">
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">主站反馈 ID (Master)</label>
           <HexInput v-model="task.masterId" :min-digits="2" />
-        </el-form-item>
-        <el-form-item label="Pmax (rad)">
-          <el-input-number v-model="task.pMax" :step="0.5" :min="0.1" controls-position="right" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="Vmax (rad/s)">
-          <el-input-number v-model="task.vMax" :step="1" :min="0.1" controls-position="right" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="Tmax (N·m)">
-          <el-input-number v-model="task.tMax" :step="1" :min="0.1" controls-position="right" style="width: 100%" />
-        </el-form-item>
-      </el-form>
-    </div>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Pmax (rad)</label>
+          <input v-model.number="task.pMax" type="number" step="0.5" min="0.1" class="field-input mono" />
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Vmax (rad/s)</label>
+          <input v-model.number="task.vMax" type="number" step="1" min="0.1" class="field-input mono" />
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Tmax (N·m)</label>
+          <input v-model.number="task.tMax" type="number" step="1" min="0.1" class="field-input mono" />
+        </div>
+      </div>
+    </section>
 
     <!-- LkTech Motor -->
-    <div v-else-if="task.typeId === TaskTypeId.LkMotor" class="form-section">
-      <div class="section-caption">CAN 与瓴控电机配置 (LkTech Motor 0x02)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="CAN 总线实例">
-          <el-radio-group v-model="task.canInst" :disabled="Boolean(forcedCanInst)">
-            <el-radio-button :value="1">CAN1</el-radio-button>
-            <el-radio-button :value="2">CAN2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="控制模式 (Control Type)">
-          <el-select v-model="task.controlType" style="width: 100%">
-            <el-option
-              v-for="opt in LK_CONTROL_TYPE_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item v-if="task.controlType !== 8" label="单机 CAN ID (0x140 + MotorID)">
+    <section v-else-if="task.typeId === TaskTypeId.LkMotor" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">CAN 与瓴控电机参数</span>
+        <a
+          v-if="meta.docUrl"
+          :href="meta.docUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="doc-link"
+        >
+          {{ meta.docLabel }} ↗
+        </a>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">CAN 实例</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 1 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 1"
+            >
+              CAN1
+            </button>
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 2 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 2"
+            >
+              CAN2
+            </button>
+          </div>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">控制周期 (ms)</label>
+          <input v-model.number="task.controlPeriod" type="number" min="1" max="1000" class="field-input mono" />
+        </div>
+
+        <div class="tf-field tf-field-wide">
+          <label class="tf-label">控制模式</label>
+          <select v-model.number="task.controlType" class="field-select">
+            <option v-for="opt in LK_CONTROL_TYPE_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </div>
+
+        <div v-if="task.controlType !== 8" class="tf-field">
+          <label class="tf-label">单机 CAN ID (0x140 + ID)</label>
           <HexInput v-model="task.canPacketId" :min-digits="3" />
-        </el-form-item>
-        <el-form-item v-else label="广播模式说明">
-          <el-tag type="info">广播模式固定使用 0x280 同时控制 1..4 号电机，SDO 省略 Packet ID</el-tag>
-        </el-form-item>
-      </el-form>
-    </div>
+        </div>
+
+        <div v-else class="tf-field tf-field-wide">
+          <label class="tf-label">广播帧说明</label>
+          <div class="inline-note mono">固定使用 0x280 广播控制 1..4 号电机，SDO 省略 can_packet_id</div>
+        </div>
+      </div>
+    </section>
 
     <!-- DD Motor -->
-    <div v-else-if="task.typeId === TaskTypeId.DdMotor" class="form-section">
-      <div class="section-caption">CAN 与本末直驱电机配置 (DD Motor 0x0F)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="CAN 总线实例">
-          <el-radio-group v-model="task.canInst" :disabled="Boolean(forcedCanInst)">
-            <el-radio-button :value="1">CAN1</el-radio-button>
-            <el-radio-button :value="2">CAN2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="CAN 波特率">
-          <el-select v-model="task.canBaudrate" style="width: 100%">
-            <el-option
-              v-for="opt in DD_BAUDRATE_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="控制帧 CAN Packet ID">
-          <HexInput v-model="task.canPacketId" :min-digits="2" />
-        </el-form-item>
-      </el-form>
+    <section v-else-if="task.typeId === TaskTypeId.DdMotor" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">CAN 与本末直驱电机组</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">CAN 实例</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 1 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 1"
+            >
+              CAN1
+            </button>
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 2 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 2"
+            >
+              CAN2
+            </button>
+          </div>
+        </div>
 
-      <div class="motor-slots">
+        <div class="tf-field">
+          <label class="tf-label">CAN 波特率</label>
+          <select v-model.number="task.canBaudrate" class="field-select">
+            <option v-for="opt in DD_BAUDRATE_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">控制周期 (ms)</label>
+          <input v-model.number="task.controlPeriod" type="number" min="1" max="1000" class="field-input mono" />
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">控制帧 Packet ID</label>
+          <HexInput v-model="task.canPacketId" :min-digits="2" />
+        </div>
+      </div>
+
+      <div class="motor-list">
         <div
           v-for="(slot, idx) in task.motors"
           :key="idx"
-          class="motor-slot-card"
-          :class="{ 'slot-disabled': !slot.enabled }"
+          class="motor-row-card"
+          :class="{ 'is-off': !slot.enabled }"
         >
-          <div class="slot-header">
-            <div class="slot-title">
-              <el-switch v-model="slot.enabled" size="small" />
-              <strong>DD Motor {{ idx + 1 }}</strong>
+          <div class="motor-row-top">
+            <div class="motor-slot-id">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="slot.enabled"
+                class="ui-switch"
+                :class="{ 'is-on': slot.enabled }"
+                @click="slot.enabled = !slot.enabled"
+              />
+              <span class="mono slot-name">DD{{ idx + 1 }}</span>
+              <span v-if="!slot.enabled" class="slot-off-txt">未启用</span>
             </div>
-          </div>
-          <div v-if="slot.enabled" class="slot-body">
-            <el-form label-position="top" size="small" class="form-grid-compact">
-              <el-form-item label="反馈 CAN ID">
-                <HexInput v-model="slot.can_id" :min-digits="2" />
-              </el-form-item>
-              <el-form-item label="控制模式">
-                <el-select v-model="slot.control_type" style="width: 100%">
-                  <el-option
-                    v-for="opt in DD_CONTROL_TYPE_OPTIONS"
-                    :key="opt.value"
-                    :label="opt.label"
-                    :value="opt.value"
-                  />
-                </el-select>
-              </el-form-item>
-            </el-form>
+
+            <div v-if="slot.enabled" class="motor-inline-controls">
+              <div class="compact-field">
+                <span class="compact-lbl">反馈 ID</span>
+                <HexInput v-model="slot.can_id" :min-digits="2" class="hex-sm" />
+              </div>
+              <div class="compact-field compact-ctrl">
+                <span class="compact-lbl">模式</span>
+                <select v-model.number="slot.control_type" class="field-select">
+                  <option v-for="opt in DD_CONTROL_TYPE_OPTIONS" :key="opt.value" :value="opt.value">
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </section>
 
     <!-- HIPNUC IMU -->
-    <div v-else-if="task.typeId === TaskTypeId.HipnucImuCan" class="form-section">
-      <div class="section-caption">CAN 与超核 IMU 配置 (HI92 0x03)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="CAN 总线实例">
-          <el-radio-group v-model="task.canInst" :disabled="Boolean(forcedCanInst)">
-            <el-radio-button :value="1">CAN1</el-radio-button>
-            <el-radio-button :value="2">CAN2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="Packet 1 ID (四元数)">
+    <section v-else-if="task.typeId === TaskTypeId.HipnucImuCan" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">CAN 与超核 HI92 IMU</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">CAN 实例</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 1 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 1"
+            >
+              CAN1
+            </button>
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 2 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 2"
+            >
+              CAN2
+            </button>
+          </div>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">ROS 2 Frame</label>
+          <input v-model="task.frameName" type="text" placeholder="imu_link" class="field-input mono" />
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Packet 1 ID (四元数)</label>
           <HexInput v-model="task.packet1Id" :min-digits="3" />
-        </el-form-item>
-        <el-form-item label="Packet 2 ID (加速度)">
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Packet 2 ID (加速度)</label>
           <HexInput v-model="task.packet2Id" :min-digits="3" />
-        </el-form-item>
-        <el-form-item label="Packet 3 ID (角速度)">
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Packet 3 ID (角速度)</label>
           <HexInput v-model="task.packet3Id" :min-digits="3" />
-        </el-form-item>
-        <el-form-item label="ROS 2 Frame Name">
-          <el-input v-model="task.frameName" placeholder="imu_link" />
-        </el-form-item>
-      </el-form>
-    </div>
+        </div>
+      </div>
+    </section>
 
     <!-- SuperCap -->
-    <div v-else-if="task.typeId === TaskTypeId.SuperCap" class="form-section">
-      <div class="section-caption">CAN 与超级电容配置 (SuperCap 0x0D)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="CAN 总线实例">
-          <el-radio-group v-model="task.canInst" :disabled="Boolean(forcedCanInst)">
-            <el-radio-button :value="1">CAN1</el-radio-button>
-            <el-radio-button :value="2">CAN2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="Chassis → Cap ID">
+    <section v-else-if="task.typeId === TaskTypeId.SuperCap" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">CAN 与超级电容通信</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">CAN 实例</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 1 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 1"
+            >
+              CAN1
+            </button>
+            <button
+              type="button"
+              class="seg-btn mono"
+              :class="{ 'is-active': task.canInst === 2 }"
+              :disabled="Boolean(forcedCanInst)"
+              @click="task.canInst = 2"
+            >
+              CAN2
+            </button>
+          </div>
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Chassis → Cap ID</label>
           <HexInput v-model="task.chassisToCapId" :min-digits="3" />
-        </el-form-item>
-        <el-form-item label="Cap → Chassis ID">
+        </div>
+
+        <div class="tf-field">
+          <label class="tf-label">Cap → Chassis ID</label>
           <HexInput v-model="task.capToChassisId" :min-digits="3" />
-        </el-form-item>
-      </el-form>
-    </div>
+        </div>
+      </div>
+    </section>
 
     <!-- MS5837 -->
-    <div v-else-if="task.typeId === TaskTypeId.Ms5837" class="form-section">
-      <div class="section-caption">I2C 与 MS5837-30BA 配置 (0x08)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="I2C 外设编号">
-          <el-radio-group v-model="task.i2cId">
-            <el-radio-button :value="3">I2C3</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="过采样率 OSR">
-          <el-select v-model="task.osrId" style="width: 100%">
-            <el-option
-              v-for="opt in MS5837_OSR_OPTIONS"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </el-select>
-        </el-form-item>
-      </el-form>
-    </div>
+    <section v-else-if="task.typeId === TaskTypeId.Ms5837" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">I2C 与 MS5837-30BA</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">I2C 总线</label>
+          <div class="seg-group">
+            <button type="button" class="seg-btn mono is-active" @click="task.i2cId = 3">I2C3</button>
+          </div>
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">过采样率 (OSR)</label>
+          <select v-model.number="task.osrId" class="field-select mono">
+            <option v-for="opt in MS5837_OSR_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </div>
+      </div>
+    </section>
 
     <!-- DSHOT -->
-    <div v-else-if="task.typeId === TaskTypeId.Dshot" class="form-section">
-      <div class="section-caption">TIM 与 DSHOT600 配置 (0x04)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="TIM 端口 (DSHOT ID)">
-          <el-radio-group v-model="task.dshotId">
-            <el-radio-button :value="1">Port 1</el-radio-button>
-            <el-radio-button :value="2">Port 2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="安全初始值 (Init Value)">
-          <el-input-number v-model="task.initValue" :min="0" :max="2047" controls-position="right" style="width: 100%" />
-        </el-form-item>
-      </el-form>
-    </div>
+    <section v-else-if="task.typeId === TaskTypeId.Dshot" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">TIM 与 DSHOT600</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">TIM 端口</label>
+          <div class="seg-group">
+            <button type="button" class="seg-btn mono" :class="{ 'is-active': task.dshotId === 1 }" @click="task.dshotId = 1">
+              Port 1
+            </button>
+            <button type="button" class="seg-btn mono" :class="{ 'is-active': task.dshotId === 2 }" @click="task.dshotId = 2">
+              Port 2
+            </button>
+          </div>
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">安全初始油门 (0..2047)</label>
+          <input v-model.number="task.initValue" type="number" min="0" max="2047" class="field-input mono" />
+        </div>
+      </div>
+    </section>
 
     <!-- OnBoard PWM -->
-    <div v-else-if="task.typeId === TaskTypeId.OnBoardPwm" class="form-section">
-      <div class="section-caption">TIM 与板载 PWM 配置 (0x06)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="TIM 端口 (Port ID)">
-          <el-radio-group v-model="task.portId">
-            <el-radio-button :value="1">Port 1</el-radio-button>
-            <el-radio-button :value="2">Port 2</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="PWM 周期 Period (µs)">
-          <el-input-number v-model="task.pwmPeriod" :min="100" :max="65535" :step="1000" controls-position="right" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="初始脉宽 Init Value (µs)">
-          <el-input-number v-model="task.initValue" :min="0" :max="65535" :step="50" controls-position="right" style="width: 100%" />
-        </el-form-item>
-      </el-form>
-    </div>
+    <section v-else-if="task.typeId === TaskTypeId.OnBoardPwm" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">TIM 板载 PWM</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">TIM 端口</label>
+          <div class="seg-group">
+            <button type="button" class="seg-btn mono" :class="{ 'is-active': task.portId === 1 }" @click="task.portId = 1">
+              Port 1
+            </button>
+            <button type="button" class="seg-btn mono" :class="{ 'is-active': task.portId === 2 }" @click="task.portId = 2">
+              Port 2
+            </button>
+          </div>
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">PWM 周期 (µs)</label>
+          <input v-model.number="task.pwmPeriod" type="number" min="100" max="65535" step="1000" class="field-input mono" />
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">初始脉宽 (µs)</label>
+          <input v-model.number="task.initValue" type="number" min="0" max="65535" step="50" class="field-input mono" />
+        </div>
+      </div>
+    </section>
 
     <!-- External PWM -->
-    <div v-else-if="task.typeId === TaskTypeId.ExternalPwm" class="form-section">
-      <div class="section-caption">UART 与外置 16 路舵机板 PWM 配置 (0x07)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item label="UART 接口">
-          <el-radio-group v-model="task.uartId">
-            <el-radio-button :value="1">UART1</el-radio-button>
-            <el-radio-button :value="4">UART4</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="启用通道数 (1..16)">
-          <el-input-number v-model="task.channelNum" :min="1" :max="16" controls-position="right" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="PWM 周期 Period (µs)">
-          <el-input-number v-model="task.pwmPeriod" :min="100" :max="65535" :step="1000" controls-position="right" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="初始脉宽 Init Value (µs)">
-          <el-input-number v-model="task.initValue" :min="0" :max="65535" :step="50" controls-position="right" style="width: 100%" />
-        </el-form-item>
-      </el-form>
-    </div>
+    <section v-else-if="task.typeId === TaskTypeId.ExternalPwm" class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">UART 外置 16 路 PWM</span>
+      </div>
+      <div class="tf-grid">
+        <div class="tf-field">
+          <label class="tf-label">UART 接口</label>
+          <div class="seg-group">
+            <button type="button" class="seg-btn mono" :class="{ 'is-active': task.uartId === 1 }" @click="task.uartId = 1">
+              UART1
+            </button>
+            <button type="button" class="seg-btn mono" :class="{ 'is-active': task.uartId === 4 }" @click="task.uartId = 4">
+              UART4
+            </button>
+          </div>
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">启用通道数 (1..16)</label>
+          <input v-model.number="task.channelNum" type="number" min="1" max="16" class="field-input mono" />
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">PWM 周期 (µs)</label>
+          <input v-model.number="task.pwmPeriod" type="number" min="100" max="65535" step="1000" class="field-input mono" />
+        </div>
+        <div class="tf-field">
+          <label class="tf-label">初始脉宽 (µs)</label>
+          <input v-model.number="task.initValue" type="number" min="0" max="65535" step="50" class="field-input mono" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Connection Lost Protection -->
+    <section class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">断线保护策略</span>
+      </div>
+      <div class="tf-grid">
+        <div v-if="meta.hasRead" class="tf-field">
+          <label class="tf-label">遥测断线 (Read Lost)</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': task.connectionLostReadAction === 0x01 }"
+              @click="task.connectionLostReadAction = 0x01"
+            >
+              保持末值 <span class="mono seg-code">0x01</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': task.connectionLostReadAction === 0x02 }"
+              @click="task.connectionLostReadAction = 0x02"
+            >
+              安全归零 <span class="mono seg-code">0x02</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="meta.hasWrite" class="tf-field">
+          <label class="tf-label">控制断线 (Write Lost)</label>
+          <div class="seg-group">
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': task.connectionLostWriteAction === 0x01 }"
+              @click="task.connectionLostWriteAction = 0x01"
+            >
+              保持末值 <span class="mono seg-code">0x01</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ 'is-active': task.connectionLostWriteAction === 0x02 }"
+              @click="task.connectionLostWriteAction = 0x02"
+            >
+              安全归零 <span class="mono seg-code">0x02</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- ROS 2 Topics -->
-    <div class="form-section">
-      <div class="section-caption">ROS 2 话题配置 (ROS 2 Configuration)</div>
-      <el-form label-position="top" size="small" class="form-grid">
-        <el-form-item v-if="meta.hasRead" label="发布话题 pub_topic (Slave → Master)">
-          <el-input v-model="task.pubTopic" :placeholder="defaultPubPlaceholder" />
-        </el-form-item>
-        <el-form-item v-if="meta.hasWrite" label="订阅话题 sub_topic (Master → Slave)">
-          <el-input v-model="task.subTopic" :placeholder="defaultSubPlaceholder" />
-        </el-form-item>
-      </el-form>
-    </div>
+    <section class="tf-section">
+      <div class="tf-section-head">
+        <span class="section-label">ROS 2 话题映射</span>
+        <button
+          type="button"
+          class="btn btn-ghost btn-xs"
+          @click="showRos2Schema = !showRos2Schema"
+        >
+          {{ showRos2Schema ? '隐藏消息结构' : '查看消息结构' }}
+        </button>
+      </div>
 
-    <!-- ROS 2 Message Definition Reference -->
-    <el-collapse class="ros2-ref-collapse">
-      <el-collapse-item title="查看 ROS 2 消息字段定义 (Message Definition)">
-        <div v-for="msg in meta.ros2Messages" :key="msg.msgType" class="ros2-msg-block">
-          <div class="ros2-msg-head">
-            <el-tag :type="msg.direction.startsWith('Read') ? 'success' : 'warning'" size="small">
-              {{ msg.direction }}
-            </el-tag>
-            <code class="mono">{{ msg.msgType }}</code>
-          </div>
-          <el-table :data="msg.fields" size="small" border stripe>
-            <el-table-column prop="type" label="Type" width="210" class-name="mono" />
-            <el-table-column prop="name" label="Field" width="180" class-name="mono" />
-            <el-table-column prop="desc" label="说明" />
-          </el-table>
+      <div class="tf-grid">
+        <div v-if="meta.hasRead" class="tf-field">
+          <label class="tf-label">发布话题 <span class="mono lbl-sub">pub_topic · Tx</span></label>
+          <input
+            v-model="task.pubTopic"
+            type="text"
+            :placeholder="defaultPubPlaceholder"
+            spellcheck="false"
+            class="field-input mono"
+          />
         </div>
-      </el-collapse-item>
-    </el-collapse>
+
+        <div v-if="meta.hasWrite" class="tf-field">
+          <label class="tf-label">订阅话题 <span class="mono lbl-sub">sub_topic · Rx</span></label>
+          <input
+            v-model="task.subTopic"
+            type="text"
+            :placeholder="defaultSubPlaceholder"
+            spellcheck="false"
+            class="field-input mono"
+          />
+        </div>
+      </div>
+
+      <div v-if="showRos2Schema" class="schema-stack">
+        <div v-for="msg in meta.ros2Messages" :key="msg.msgType" class="schema-block">
+          <div class="schema-head">
+            <span class="chip" :class="msg.direction.startsWith('Read') ? 'chip-tx' : 'chip-rx'">
+              {{ msg.direction }}
+            </span>
+            <code class="mono schema-type">{{ msg.msgType }}</code>
+          </div>
+          <table class="schema-table">
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Field</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="f in msg.fields" :key="f.name">
+                <td class="mono cell-type">{{ f.type }}</td>
+                <td class="mono cell-name">{{ f.name }}</td>
+                <td class="cell-desc">{{ f.desc }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.task-form-root {
-  padding: 12px 16px;
-  background: var(--bg-subtle);
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
+.tf-root {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 20px;
 }
 
-.doc-banner {
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  padding: 6px 12px;
-  border-radius: 6px;
+.tf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.doc-banner a {
-  color: #1d4ed8;
-  font-weight: 600;
+.tf-section + .tf-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tf-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.doc-link {
+  font-size: 11.5px;
+  color: var(--accent);
   text-decoration: none;
+  font-weight: 500;
 }
 
-.doc-banner a:hover {
+.doc-link:hover {
   text-decoration: underline;
 }
 
-.form-section {
+.tf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px 16px;
+}
+
+.tf-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
-.form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 4px 16px;
+.tf-field-wide {
+  grid-column: span 2;
 }
 
-.form-grid-compact {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 4px 12px;
+@media (max-width: 700px) {
+  .tf-field-wide {
+    grid-column: span 1;
+  }
+}
+
+.tf-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lbl-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-weight: 400;
 }
 
 .inline-row {
   display: flex;
-  gap: 8px;
-  width: 100%;
+  gap: 6px;
 }
 
-.motor-slots {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+.inline-row .field-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.inline-note {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+
+.seg-code {
+  font-size: 10.5px;
+  opacity: 0.65;
+}
+
+/* Motor slot cards */
+.motor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.motor-row-card {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.motor-row-card.is-off {
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+}
+
+.motor-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.motor-slot-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slot-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  min-width: 24px;
+}
+
+.slot-off-txt {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+.motor-inline-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.compact-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compact-lbl {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.hex-sm {
+  width: 92px;
+  flex-shrink: 0;
+}
+
+.compact-ctrl {
+  min-width: 220px;
+  flex: 0 1 280px;
+}
+
+/* Tabular PID matrix */
+.pid-table-wrap {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+  overflow-x: auto;
+}
+
+.pid-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.pid-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--ink-muted);
+  padding: 0 4px 5px;
+  font-size: 11px;
+}
+
+.pid-table td {
+  padding: 3px 4px;
+}
+
+.pid-loop-cell {
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  width: 96px;
+}
+
+.pid-bytes {
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--ink-faint);
+}
+
+.pid-input {
+  width: 100%;
+  min-width: 68px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.pid-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-panel);
+}
+
+/* ROS 2 Schema */
+.schema-stack {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   margin-top: 4px;
 }
 
-.motor-slot-card {
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 10px 12px;
-}
-
-.motor-slot-card.slot-disabled {
-  background: #f8fafc;
-  border-style: dashed;
-  opacity: 0.85;
-}
-
-.slot-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.slot-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.slot-body {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid #e2e8f0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pid-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-
-.pid-title {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 6px;
-}
-
-.pid-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-  gap: 6px 8px;
-}
-
-.pid-grid label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.pid-grid :deep(.el-input-number) {
-  width: 100%;
-}
-
-.ros2-ref-collapse {
-  border-radius: 6px;
+.schema-block {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  background: #ffffff;
+  background: var(--bg-subtle);
 }
 
-.ros2-ref-collapse :deep(.el-collapse-item__header) {
-  padding: 0 12px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.ros2-ref-collapse :deep(.el-collapse-item__content) {
-  padding: 10px 12px;
-}
-
-.ros2-msg-block + .ros2-msg-block {
-  margin-top: 12px;
-}
-
-.ros2-msg-head {
+.schema-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
-  font-size: 12.5px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.schema-type {
+  font-size: 11.5px;
+  color: var(--ink-primary);
+}
+
+.schema-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.schema-table th {
+  text-align: left;
+  padding: 5px 10px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.schema-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.schema-table tr:last-child td {
+  border-bottom: none;
+}
+
+.cell-type {
+  color: var(--hl-tag);
+  white-space: nowrap;
+}
+
+.cell-name {
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.cell-desc {
+  color: var(--ink-secondary);
 }
 </style>

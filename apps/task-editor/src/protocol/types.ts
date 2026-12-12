@@ -196,11 +196,13 @@ export interface DiagnosticItem {
   level: 'error' | 'warning'
   slaveId?: string
   slaveSn?: string
+  taskId?: string
   appName?: string
   message: string
 }
 
 export interface PdoSlice {
+  taskId: string
   appIndex: number
   appName: string
   taskType: TaskTypeId
@@ -219,6 +221,7 @@ export interface CompiledTaskInfo {
   pdoReadLen: number
   pdoWriteOffset: number
   pdoWriteLen: number
+  sdoOffset: number
   sdoBytesLen: number
 }
 

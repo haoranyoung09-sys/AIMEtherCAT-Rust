@@ -441,7 +441,7 @@ function collectSlaveDiagnostics(
   const canUsage = new Map<string, { appName: string; role: string }>()
   const peripheralUsage = new Map<string, string>()
 
-  const claimCanId = (bus: number, id: number, appName: string, role: string) => {
+  const claimCanId = (bus: number, id: number, appName: string, taskId: string, role: string) => {
     if (id <= 0) return
     const key = `CAN${bus}:${fmtHex(id, 3)}`
     const prev = canUsage.get(key)
@@ -450,6 +450,7 @@ function collectSlaveDiagnostics(
         level: 'warning',
         slaveId: slave.id,
         slaveSn: snStr,
+        taskId,
         appName,
         message: `CAN ID 冲突：${key} 同时被 ${prev.appName}(${prev.role}) 与 ${appName}(${role}) 使用`,
       })
@@ -458,13 +459,14 @@ function collectSlaveDiagnostics(
     }
   }
 
-  const claimPeripheral = (key: string, label: string, appName: string) => {
+  const claimPeripheral = (key: string, label: string, appName: string, taskId: string) => {
     const prev = peripheralUsage.get(key)
     if (prev) {
       diags.push({
         level: 'warning',
         slaveId: slave.id,
         slaveSn: snStr,
+        taskId,
         appName,
         message: `外设冲突：${label} 同时被 ${prev} 与 ${appName} 占用`,
       })
@@ -481,6 +483,7 @@ function collectSlaveDiagnostics(
         level: 'error',
         slaveId: slave.id,
         slaveSn: snStr,
+        taskId: task.id,
         appName,
         message: `${spec.name} 当前固件不支持 ${TASK_CATALOG[task.typeId].name}`,
       })
@@ -496,6 +499,7 @@ function collectSlaveDiagnostics(
           level: 'error',
           slaveId: slave.id,
           slaveSn: snStr,
+          taskId: task.id,
           appName,
           message: `${spec.name} 仅支持 CAN${spec.forcedCanInst}，当前配置为 CAN${task.canInst}`,
         })
@@ -506,7 +510,7 @@ function collectSlaveDiagnostics(
       case TaskTypeId.DjiRc:
       case TaskTypeId.SbusRc:
       case TaskTypeId.Vt13Rc:
-        claimPeripheral('rc_uart', '板载遥控器串口 (DBUS/SBUS/VT13)', appName)
+        claimPeripheral('rc_uart', '板载遥控器串口 (DBUS/SBUS/VT13)', appName, task.id)
         break
       case TaskTypeId.DjiMotor: {
         const enabled = task.motors.filter((m) => m.enabled && m.can_id > 0)
@@ -515,14 +519,15 @@ function collectSlaveDiagnostics(
             level: 'warning',
             slaveId: slave.id,
             slaveSn: snStr,
+            taskId: task.id,
             appName,
             message: 'DJI Motor 未启用任何电机槽位（PDO 长度为 0）',
           })
         }
-        claimCanId(task.canInst, task.canPacketId, appName, 'DJI 控制帧')
+        claimCanId(task.canInst, task.canPacketId, appName, task.id, 'DJI 控制帧')
         task.motors.forEach((m, mi) => {
           if (m.enabled && m.can_id > 0) {
-            claimCanId(task.canInst, m.can_id, appName, `DJI Motor${mi + 1} 反馈`)
+            claimCanId(task.canInst, m.can_id, appName, task.id, `DJI Motor${mi + 1} 反馈`)
           }
         })
         break
@@ -534,58 +539,60 @@ function collectSlaveDiagnostics(
             level: 'warning',
             slaveId: slave.id,
             slaveSn: snStr,
+            taskId: task.id,
             appName,
             message: 'DD Motor 未启用任何电机槽位（PDO 长度为 0）',
           })
         }
-        claimCanId(task.canInst, task.canPacketId, appName, 'DD 控制帧')
+        claimCanId(task.canInst, task.canPacketId, appName, task.id, 'DD 控制帧')
         task.motors.forEach((m, mi) => {
           if (m.enabled && m.can_id > 0) {
-            claimCanId(task.canInst, m.can_id, appName, `DD Motor${mi + 1} 反馈`)
+            claimCanId(task.canInst, m.can_id, appName, task.id, `DD Motor${mi + 1} 反馈`)
           }
         })
         break
       }
       case TaskTypeId.DmMotor:
-        claimCanId(task.canInst, task.canId, appName, 'DM 控制 ID')
-        claimCanId(task.canInst, task.masterId, appName, 'DM Master 反馈 ID')
+        claimCanId(task.canInst, task.canId, appName, task.id, 'DM 控制 ID')
+        claimCanId(task.canInst, task.masterId, appName, task.id, 'DM Master 反馈 ID')
         break
       case TaskTypeId.LkMotor:
         if (task.controlType !== 8) {
-          claimCanId(task.canInst, task.canPacketId, appName, 'LK 单机 CAN ID')
+          claimCanId(task.canInst, task.canPacketId, appName, task.id, 'LK 单机 CAN ID')
         } else {
-          claimCanId(task.canInst, 0x280, appName, 'LK 广播控制帧 0x280')
+          claimCanId(task.canInst, 0x280, appName, task.id, 'LK 广播控制帧 0x280')
         }
         break
       case TaskTypeId.HipnucImuCan:
-        claimCanId(task.canInst, task.packet1Id, appName, 'IMU Packet1')
-        claimCanId(task.canInst, task.packet2Id, appName, 'IMU Packet2')
-        claimCanId(task.canInst, task.packet3Id, appName, 'IMU Packet3')
+        claimCanId(task.canInst, task.packet1Id, appName, task.id, 'IMU Packet1')
+        claimCanId(task.canInst, task.packet2Id, appName, task.id, 'IMU Packet2')
+        claimCanId(task.canInst, task.packet3Id, appName, task.id, 'IMU Packet3')
         break
       case TaskTypeId.SuperCap:
-        claimCanId(task.canInst, task.chassisToCapId, appName, 'SuperCap 下行')
-        claimCanId(task.canInst, task.capToChassisId, appName, 'SuperCap 上行')
+        claimCanId(task.canInst, task.chassisToCapId, appName, task.id, 'SuperCap 下行')
+        claimCanId(task.canInst, task.capToChassisId, appName, task.id, 'SuperCap 上行')
         break
       case TaskTypeId.Dshot:
-        claimPeripheral(`tim_port_${task.dshotId}`, `TIM Port${task.dshotId} (DSHOT/PWM)`, appName)
+        claimPeripheral(`tim_port_${task.dshotId}`, `TIM Port${task.dshotId} (DSHOT/PWM)`, appName, task.id)
         break
       case TaskTypeId.OnBoardPwm:
-        claimPeripheral(`tim_port_${task.portId}`, `TIM Port${task.portId} (DSHOT/PWM)`, appName)
+        claimPeripheral(`tim_port_${task.portId}`, `TIM Port${task.portId} (DSHOT/PWM)`, appName, task.id)
         break
       case TaskTypeId.ExternalPwm:
-        claimPeripheral(`uart_${task.uartId}`, `UART${task.uartId}`, appName)
+        claimPeripheral(`uart_${task.uartId}`, `UART${task.uartId}`, appName, task.id)
         if (task.channelNum < 1 || task.channelNum > 16) {
           diags.push({
             level: 'error',
             slaveId: slave.id,
             slaveSn: snStr,
+            taskId: task.id,
             appName,
             message: `External PWM 通道数需在 1..16 之间（当前: ${task.channelNum}）`,
           })
         }
         break
       case TaskTypeId.Ms5837:
-        claimPeripheral(`i2c_${task.i2cId}`, `I2C${task.i2cId}`, appName)
+        claimPeripheral(`i2c_${task.i2cId}`, `I2C${task.i2cId}`, appName, task.id)
         break
       case TaskTypeId.CanPmu:
         break
@@ -621,6 +628,7 @@ export function compileSlave(
 
     if (readLen > 0) {
       txSlices.push({
+        taskId: task.id,
         appIndex,
         appName,
         taskType: task.typeId,
@@ -633,6 +641,7 @@ export function compileSlave(
     }
     if (writeLen > 0) {
       rxSlices.push({
+        taskId: task.id,
         appIndex,
         appName,
         taskType: task.typeId,
@@ -657,6 +666,7 @@ export function compileSlave(
       pdoReadLen: readLen,
       pdoWriteOffset,
       pdoWriteLen: writeLen,
+      sdoOffset: beforeSdo,
       sdoBytesLen,
     })
 

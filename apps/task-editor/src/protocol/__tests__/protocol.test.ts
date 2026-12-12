@@ -20,6 +20,8 @@ describe('AIMEtherCAT TaskEditor Protocol Compiler & Importer', () => {
     expect(s.rxPdoUsed).toBe(3)
     expect(s.tasks.map((t) => t.pdoReadOffset)).toEqual([0, 9, 30])
     expect(s.tasks[0].pdoWriteOffset).toBe(0)
+    expect(s.tasks[0].sdoOffset).toBe(1)
+    expect(s.tasks.reduce((sum, t) => sum + t.sdoBytesLen, 1)).toBe(s.sdoLen)
   })
 
   it('matches robot_full_example.yaml exact SDO length and PDO offsets', () => {

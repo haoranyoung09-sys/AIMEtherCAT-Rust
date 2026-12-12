@@ -1,204 +1,345 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { PdoSlice } from '../protocol/types'
 
-const props = defineProps<{
-  label: string
-  directionHint: string
-  used: number
-  limit: number
-  slices: PdoSlice[]
+const props = withDefaults(
+  defineProps<{
+    label: string
+    directionHint: string
+    used: number
+    limit: number
+    slices: PdoSlice[]
+    activeTaskId?: string | null
+    compact?: boolean
+  }>(),
+  {
+    activeTaskId: null,
+    compact: false,
+  },
+)
+
+const emit = defineEmits<{
+  (e: 'selectTask', taskId: string): void
 }>()
+
+const hoveredKey = ref<string | null>(null)
 
 const overflow = computed(() => props.used > props.limit)
 const totalScale = computed(() => Math.max(props.limit, props.used, 1))
 const pct = computed(() => Math.round((props.used / Math.max(props.limit, 1)) * 100))
 
+const ticks = computed(() => {
+  const step = props.limit > 80 ? 16 : 16
+  const list: number[] = []
+  for (let b = 0; b <= props.limit; b += step) {
+    list.push(b)
+  }
+  if (list[list.length - 1] !== props.limit) {
+    list.push(props.limit)
+  }
+  return list
+})
+
 function widthPct(len: number): string {
   return `${(len / totalScale.value) * 100}%`
+}
+
+function posPct(byteOffset: number): string {
+  return `${(byteOffset / totalScale.value) * 100}%`
 }
 </script>
 
 <template>
-  <div class="pdo-bar-wrap">
-    <div class="pdo-header">
-      <div class="pdo-title">
-        <strong>{{ label }}</strong>
-        <span class="pdo-hint">{{ directionHint }}</span>
+  <div class="pdo-block">
+    <div class="pdo-head">
+      <div class="pdo-title-group">
+        <span class="pdo-name">{{ label }}</span>
+        <span class="pdo-dir">{{ directionHint }}</span>
       </div>
-      <div class="pdo-stats mono">
-        <span :class="{ 'is-overflow': overflow }">{{ used }} / {{ limit }} B</span>
-        <span class="pdo-pct">({{ pct }}%)</span>
-        <el-tag v-if="overflow" type="danger" size="small" effect="dark">溢出 +{{ used - limit }}B</el-tag>
-        <el-tag v-else type="success" size="small" effect="plain">剩余 {{ limit - used }}B</el-tag>
+      <div class="pdo-metrics mono">
+        <span :class="{ 'is-overflow': overflow }">
+          {{ used }}<span class="pdo-slash">/</span>{{ limit }} B
+        </span>
+        <span class="pdo-pct">{{ pct }}%</span>
+        <span v-if="overflow" class="chip chip-danger">+{{ used - limit }}B 溢出</span>
+        <span v-else class="pdo-rem">余 {{ limit - used }}B</span>
       </div>
     </div>
 
-    <div class="pdo-track" :class="{ 'track-overflow': overflow }">
-      <el-tooltip
-        v-for="slice in slices"
-        :key="`${slice.appName}-${slice.offset}`"
-        placement="top"
-        :content="`${slice.appName} (${slice.taskName}) · 偏移 [${slice.offset}..${slice.offset + slice.length}) · ${slice.length} B`"
-      >
-        <div
-          class="pdo-segment"
+    <div class="pdo-track-wrap">
+      <div class="pdo-track" :class="{ 'is-overflow': overflow }">
+        <button
+          v-for="slice in slices"
+          :key="`${slice.appName}-${slice.offset}`"
+          type="button"
+          class="pdo-seg"
+          :class="{
+            'is-active': activeTaskId === slice.taskId,
+            'is-hovered': hoveredKey === `${slice.appName}-${slice.offset}`,
+          }"
           :style="{ width: widthPct(slice.length), backgroundColor: slice.color }"
+          :title="`${slice.appName} (${slice.taskName}) · [${slice.offset}..${slice.offset + slice.length}) · ${slice.length} B`"
+          @mouseenter="hoveredKey = `${slice.appName}-${slice.offset}`"
+          @mouseleave="hoveredKey = null"
+          @click="emit('selectTask', slice.taskId)"
         >
-          <span v-if="slice.length >= 6" class="seg-label">
-            {{ slice.appName }} ({{ slice.length }}B)
+          <span v-if="slice.length >= 7" class="seg-txt mono">
+            {{ slice.appName }}·{{ slice.length }}B
           </span>
-        </div>
-      </el-tooltip>
+        </button>
 
-      <div
-        v-if="!overflow && used < limit"
-        class="pdo-free"
-        :style="{ width: widthPct(limit - used) }"
-      />
+        <div
+          v-if="!overflow && used < limit"
+          class="pdo-free"
+          :style="{ width: widthPct(limit - used) }"
+        />
 
-      <div
-        v-if="overflow"
-        class="limit-marker"
-        :style="{ left: `${(limit / totalScale) * 100}%` }"
-        :title="`模块上限: ${limit} B`"
-      />
+        <div
+          v-if="overflow"
+          class="limit-line"
+          :style="{ left: posPct(limit) }"
+          :title="`模块硬件上限 ${limit} B`"
+        />
+      </div>
+
+      <div v-if="!compact" class="pdo-ruler mono">
+        <span
+          v-for="t in ticks"
+          :key="t"
+          class="ruler-tick"
+          :class="{ 'is-end': t === limit }"
+          :style="{ left: posPct(t) }"
+        >
+          {{ t }}
+        </span>
+      </div>
     </div>
 
-    <div v-if="slices.length > 0" class="pdo-legend">
-      <span
+    <div v-if="!compact && slices.length > 0" class="pdo-legend">
+      <button
         v-for="slice in slices"
         :key="`leg-${slice.appName}-${slice.offset}`"
-        class="legend-item mono"
+        type="button"
+        class="legend-pill mono"
+        :class="{
+          'is-active': activeTaskId === slice.taskId,
+          'is-hovered': hoveredKey === `${slice.appName}-${slice.offset}`,
+        }"
+        @mouseenter="hoveredKey = `${slice.appName}-${slice.offset}`"
+        @mouseleave="hoveredKey = null"
+        @click="emit('selectTask', slice.taskId)"
       >
-        <i class="legend-dot" :style="{ backgroundColor: slice.color }" />
-        {{ slice.appName }} {{ slice.taskName }} [{{ slice.offset }}..{{ slice.offset + slice.length }})
-      </span>
+        <i class="legend-swatch" :style="{ backgroundColor: slice.color }" />
+        <span class="leg-app">{{ slice.appName }}</span>
+        <span class="leg-name">{{ slice.taskName }}</span>
+        <span class="leg-range">[{{ slice.offset }}..{{ slice.offset + slice.length }})</span>
+      </button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.pdo-bar-wrap {
+.pdo-block {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.pdo-header {
+.pdo-head {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
+  flex-wrap: wrap;
 }
 
-.pdo-title {
+.pdo-title-group {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
 }
 
-.pdo-hint {
-  color: var(--text-muted);
+.pdo-name {
   font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
-.pdo-stats {
+.pdo-dir {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.pdo-metrics {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 11.5px;
+  color: var(--ink-primary);
 }
 
-.pdo-stats .is-overflow {
-  color: #dc2626;
-  font-weight: 700;
+.pdo-slash {
+  color: var(--ink-faint);
+  margin: 0 1px;
+}
+
+.pdo-metrics .is-overflow {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .pdo-pct {
-  color: var(--text-muted);
+  color: var(--ink-muted);
+}
+
+.pdo-rem {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.pdo-track-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .pdo-track {
   position: relative;
   display: flex;
-  height: 24px;
-  border-radius: 6px;
+  height: 22px;
+  border-radius: var(--radius-xs);
   overflow: hidden;
-  background: #e2e8f0;
-  border: 1px solid #cbd5e1;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
 }
 
-.pdo-track.track-overflow {
-  border-color: #ef4444;
-  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.15);
+.pdo-track.is-overflow {
+  border-color: var(--danger);
 }
 
-.pdo-segment {
+.pdo-seg {
   height: 100%;
+  border: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.28);
+  padding: 0 4px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #ffffff;
-  font-size: 11px;
-  font-weight: 600;
-  border-right: 1px solid rgba(255, 255, 255, 0.45);
+  font-size: 10.5px;
+  font-weight: 500;
   overflow: hidden;
   white-space: nowrap;
-  padding: 0 4px;
-  cursor: default;
-  transition: filter 0.15s ease;
+  cursor: pointer;
+  transition: filter 0.12s ease, opacity 0.12s ease;
 }
 
-.pdo-segment:hover {
-  filter: brightness(1.08);
+.pdo-seg:hover,
+.pdo-seg.is-hovered {
+  filter: brightness(1.14);
 }
 
-.seg-label {
-  text-overflow: ellipsis;
+.pdo-seg.is-active {
+  box-shadow: inset 0 0 0 1.5px #ffffff;
+}
+
+.seg-txt {
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pdo-free {
   height: 100%;
   background: repeating-linear-gradient(
     -45deg,
-    #f1f5f9,
-    #f1f5f9 6px,
-    #e2e8f0 6px,
-    #e2e8f0 12px
+    transparent,
+    transparent 5px,
+    var(--border-subtle) 5px,
+    var(--border-subtle) 6px
   );
 }
 
-.limit-marker {
+.limit-line {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 2px;
-  background: #dc2626;
+  background: var(--danger);
   z-index: 2;
+}
+
+.pdo-ruler {
+  position: relative;
+  height: 14px;
+  font-size: 10px;
+  color: var(--ink-faint);
+}
+
+.ruler-tick {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.ruler-tick:first-child {
+  transform: translateX(0);
+}
+
+.ruler-tick.is-end {
+  transform: translateX(-100%);
 }
 
 .pdo-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
+  gap: 5px;
+  margin-top: 2px;
 }
 
-.legend-item {
+.legend-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
-.legend-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
+.legend-pill:hover,
+.legend-pill.is-hovered {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.legend-pill.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink-primary);
+}
+
+.legend-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.leg-app {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.leg-name {
+  font-family: var(--font-sans);
+}
+
+.leg-range {
+  color: var(--ink-muted);
 }
 </style>

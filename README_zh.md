@@ -26,6 +26,7 @@
 | [`crates/aim-ecat-protocol`](crates/aim-ecat-protocol) | **L0 协议层** | `#![no_std]` 线级 PDO 帧（`UniversalRxPdo`/`UniversalTxPdo`、`ArgTransferFrame`）、小端序编解码（含 `f16`）、14 种官方任务编解码与 SDO 参数序列化，以及 `std` 下的 TaskEditor YAML 解析校验器。 |
 | [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 主站层** | `DeviceRegistry`、`AimUniversalModule` 握手与热恢复状态机、`EcatMaster` 周期主站循环、`TransportBackend` 与 `MockBackend` 虚拟从站仿真器、`Watchdog`、`DoubleBuffer`、`RtConfig`、`JitterStats` 与 `LatencyStats`。 |
 | [`apps/ecat-cli`](apps/ecat-cli) | **调试 CLI** | 提供 `validate`、`dump-sdo`、`scan`、`monitor`、`jog` 子命令，用于配置校验、SDO 字节排查与无硬件联调。 |
+| [`apps/task-editor`](apps/task-editor) | **Web 配置台** | 基于 Vue 3 + TypeScript 的轻量级三栏 EtherCAT 拓扑配置器，支持 PDO 内存标尺、SDO 字节流高亮对照与 YAML 双向导入导出。 |
 
 ### 配置与文档
 

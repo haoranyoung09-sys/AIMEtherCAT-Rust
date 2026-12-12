@@ -26,6 +26,7 @@ A Rust EtherCAT master, protocol stack, and diagnostic toolchain aligned with th
 | [`crates/aim-ecat-protocol`](crates/aim-ecat-protocol) | **L0 Protocol** | `#![no_std]` wire PDO layouts (`UniversalRxPdo`/`UniversalTxPdo`, `ArgTransferFrame`), little-endian I/O (`f16`), all 14 task codecs & SDO serializers, plus `std` TaskEditor YAML parser & validator. |
 | [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 Master** | `DeviceRegistry`, `AimUniversalModule` handshake/recovery state machine, `EcatMaster` cyclic coordinator, `TransportBackend` + `MockBackend` firmware simulator, `Watchdog`, `DoubleBuffer`, `RtConfig`, `JitterStats`, and `LatencyStats`. |
 | [`apps/ecat-cli`](apps/ecat-cli) | **CLI Tool** | `validate`, `dump-sdo`, `scan`, `monitor`, and `jog` commands for TaskEditor configs and bring-up testing. |
+| [`apps/task-editor`](apps/task-editor) | **Web Configurator** | Lightweight Vue 3 + TypeScript 3-pane EtherCAT topology workbench with interactive PDO byte rulers, live SDO hex inspection, and bidirectional YAML import/export. |
 
 ### Configs & Documentation
 

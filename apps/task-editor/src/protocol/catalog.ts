@@ -62,6 +62,7 @@ export interface TaskMeta {
   typeId: TaskTypeId
   name: string
   shortLabel: string
+  busLabel: string
   category: 'sensor' | 'actuator'
   color: string
   hasRead: boolean
@@ -76,8 +77,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.DjiRc,
     name: 'DJI RC',
     shortLabel: 'DJI RC',
+    busLabel: 'DBUS',
     category: 'sensor',
-    color: '#10b981',
+    color: '#0f766e',
     hasRead: true,
     hasWrite: false,
     ros2Messages: [
@@ -100,8 +102,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.Vt13Rc,
     name: 'DJI VT13',
     shortLabel: 'VT13 RC',
+    busLabel: 'UART',
     category: 'sensor',
-    color: '#059669',
+    color: '#047857',
     hasRead: true,
     hasWrite: false,
     ros2Messages: [
@@ -123,8 +126,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.SbusRc,
     name: 'SBUS RC',
     shortLabel: 'SBUS RC',
+    busLabel: 'SBUS',
     category: 'sensor',
-    color: '#14b8a6',
+    color: '#0d9488',
     hasRead: true,
     hasWrite: false,
     ros2Messages: [
@@ -143,8 +147,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.HipnucImuCan,
     name: 'HIPNUC IMU (CAN)',
     shortLabel: 'HIPNUC IMU',
+    busLabel: 'CAN',
     category: 'sensor',
-    color: '#06b6d4',
+    color: '#0369a1',
     hasRead: true,
     hasWrite: false,
     ros2Messages: [
@@ -163,8 +168,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.SuperCap,
     name: 'SUPER CAP (CAN)',
     shortLabel: 'SUPER CAP',
+    busLabel: 'CAN',
     category: 'sensor',
-    color: '#0284c7',
+    color: '#1d4ed8',
     hasRead: true,
     hasWrite: true,
     ros2Messages: [
@@ -197,8 +203,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.Ms5837,
     name: 'MS5837 (30BA)',
     shortLabel: 'MS5837',
+    busLabel: 'I2C',
     category: 'sensor',
-    color: '#0ea5e9',
+    color: '#0284c7',
     hasRead: true,
     hasWrite: false,
     ros2Messages: [
@@ -217,8 +224,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.CanPmu,
     name: 'PMU (CAN)',
     shortLabel: 'CAN PMU',
+    busLabel: 'UAVCAN',
     category: 'sensor',
-    color: '#22c55e',
+    color: '#15803d',
     hasRead: true,
     hasWrite: false,
     ros2Messages: [
@@ -238,8 +246,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.DjiMotor,
     name: 'DJI Motor',
     shortLabel: 'DJI Motor',
+    busLabel: 'CAN',
     category: 'actuator',
-    color: '#f97316',
+    color: '#c2410c',
     hasRead: true,
     hasWrite: true,
     docUrl: 'https://www.robomaster.com/zh-CN/products/components/general',
@@ -271,8 +280,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.DmMotor,
     name: 'DM Motor',
     shortLabel: 'DM Motor',
+    busLabel: 'CAN',
     category: 'actuator',
-    color: '#ef4444',
+    color: '#b91c1c',
     hasRead: true,
     hasWrite: true,
     docUrl: 'https://gl1po2nscb.feishu.cn/wiki/MZ32w0qnnizTpOkNvAZcJ9SlnXb',
@@ -304,8 +314,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.DdMotor,
     name: 'DD Motor',
     shortLabel: 'DD Motor',
+    busLabel: 'CAN',
     category: 'actuator',
-    color: '#ec4899',
+    color: '#be185d',
     hasRead: true,
     hasWrite: true,
     ros2Messages: [
@@ -334,8 +345,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.LkMotor,
     name: 'LkTech Motor',
     shortLabel: 'LkTech',
+    busLabel: 'CAN',
     category: 'actuator',
-    color: '#8b5cf6',
+    color: '#6d28d9',
     hasRead: true,
     hasWrite: true,
     docUrl: 'http://www.lkmotor.cn/Download.aspx?ClassID=47',
@@ -365,8 +377,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.Dshot,
     name: 'DSHOT600',
     shortLabel: 'DSHOT600',
+    busLabel: 'TIM',
     category: 'actuator',
-    color: '#f59e0b',
+    color: '#b45309',
     hasRead: false,
     hasWrite: true,
     ros2Messages: [
@@ -381,8 +394,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.OnBoardPwm,
     name: 'OnBoard PWM',
     shortLabel: 'OnBoard PWM',
+    busLabel: 'TIM',
     category: 'actuator',
-    color: '#eab308',
+    color: '#a16207',
     hasRead: false,
     hasWrite: true,
     ros2Messages: [
@@ -397,8 +411,9 @@ export const TASK_CATALOG: Record<TaskTypeId, TaskMeta> = {
     typeId: TaskTypeId.ExternalPwm,
     name: 'ExternalBoard PWM',
     shortLabel: 'Ext PWM',
+    busLabel: 'UART',
     category: 'actuator',
-    color: '#d97706',
+    color: '#9a3412',
     hasRead: false,
     hasWrite: true,
     ros2Messages: [
@@ -646,5 +661,50 @@ export function createDefaultTask(
         channelNum: 4,
         initValue: 1500,
       }
+  }
+}
+
+function hexTag(n: number, minDigits = 2): string {
+  return `0x${Math.max(0, Math.floor(n)).toString(16).toUpperCase().padStart(minDigits, '0')}`
+}
+
+export function describeTaskSummary(task: TaskInstance): string {
+  switch (task.typeId) {
+    case TaskTypeId.DjiRc:
+      return 'DBUS · 19B 遥控'
+    case TaskTypeId.Vt13Rc:
+      return 'UART · 图传链路'
+    case TaskTypeId.SbusRc:
+      return 'SBUS · 16 通道'
+    case TaskTypeId.CanPmu:
+      return 'UAVCAN · 母线遥测'
+    case TaskTypeId.HipnucImuCan:
+      return `CAN${task.canInst} · ${hexTag(task.packet1Id, 3)}/${hexTag(task.packet2Id, 3)}/${hexTag(task.packet3Id, 3)}`
+    case TaskTypeId.SuperCap:
+      return `CAN${task.canInst} · ${hexTag(task.chassisToCapId, 3)} ↔ ${hexTag(task.capToChassisId, 3)}`
+    case TaskTypeId.Ms5837:
+      return `I2C${task.i2cId} · OSR ${128 << task.osrId}`
+    case TaskTypeId.DjiMotor: {
+      const enabled = task.motors.filter((m) => m.enabled && m.can_id > 0).length
+      return `CAN${task.canInst} · ${hexTag(task.canPacketId, 3)} · ${enabled}/4 电机`
+    }
+    case TaskTypeId.DmMotor: {
+      const mode = task.controlType === 1 ? 'MIT' : task.controlType === 2 ? 'Pos+Vel' : 'Vel'
+      return `CAN${task.canInst} · ${mode} · ${hexTag(task.canId, 2)}→${hexTag(task.masterId, 2)}`
+    }
+    case TaskTypeId.LkMotor: {
+      if (task.controlType === 8) return `CAN${task.canInst} · 广播 0x280 (1..4)`
+      return `CAN${task.canInst} · Mode 0x0${task.controlType} · ${hexTag(task.canPacketId, 3)}`
+    }
+    case TaskTypeId.DdMotor: {
+      const enabled = task.motors.filter((m) => m.enabled && m.can_id > 0).length
+      return `CAN${task.canInst} · ${hexTag(task.canPacketId, 2)} · ${enabled}/4 电机`
+    }
+    case TaskTypeId.Dshot:
+      return `TIM Port ${task.dshotId} · 4ch`
+    case TaskTypeId.OnBoardPwm:
+      return `TIM Port ${task.portId} · ${task.pwmPeriod}µs`
+    case TaskTypeId.ExternalPwm:
+      return `UART${task.uartId} · ${task.channelNum}ch · ${task.pwmPeriod}µs`
   }
 }

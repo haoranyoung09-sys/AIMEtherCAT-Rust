@@ -1,25 +1,21 @@
 # AIMEtherCAT TaskEditor (Web)
 
-基于 **Vue 3 + TypeScript + Vite + Element Plus** 构建的纯静态 EtherCAT 从站与任务配置器，全面对齐官方 `AIMEtherCAT/TaskEditor`、`EcatV2_Master` 与 `AIMEtherCAT-Rust`。
+基于 **Vue 3 + TypeScript + Vite** 构建的轻量级静态 EtherCAT 拓扑与任务配置工作台，无第三方 UI 组件库依赖，严格对齐官方 `AIMEtherCAT/TaskEditor`、`EcatV2_Master` 与 `AIMEtherCAT-Rust`。
 
 ## 核心功能
 
-- **完整支持 3 种通用从站模块**：
-  - `H750 Universal Module`（`0x03`, TxPDO 80 B / RxPDO 80 B）
-  - `H750 Universal Module (Large PDO V.)`（`0x04`, TxPDO 112 B / RxPDO 80 B）
-  - `HPM6E80 Universal Module`（`0x05`, TxPDO 80 B / RxPDO 80 B，自动限制为单路 CAN1 + DJI Motor）
-- **完整支持全部 14 种官方任务**：
-  - **RCs / Sensors**：`DJI RC`、`DJI VT13`、`SBUS RC`、`HIPNUC IMU (CAN)`、`SUPER CAP (CAN)`、`MS5837 (30BA)`、`PMU (CAN)`
-  - **Actuators**：`DJI Motor`（含板载速度/位置串级 PID 与反馈 ID 一键填充）、`DM Motor`、`DD Motor`、`LkTech Motor`（全 8 种单机/广播模式）、`DSHOT600`、`OnBoard PWM`、`ExternalBoard PWM`
-- **双模式 YAML 导出**：
-  - `AIMEtherCAT-Rust 完整模式`（含 `interface` / `cycle_us` / `watchdog_timeout_ms` / `rt_cpu` / `module_type`）
-  - `官方 EcatV2_Master 纯净模式`（仅输出 `slaves:`）
-- **相对官方原版的增强特性**：
-  - 支持**导入已有 `config.yaml`** 反向回填表单继续编辑
-  - **TxPDO / RxPDO 可视化内存条**：实时查看各任务字节区间与剩余空间、溢出高亮
-  - **SDO `arg_buf` 十六进制预览**：与 `ecat-cli dump-sdo` 逐字节一致
-  - **冲突诊断**：检测重复 SN、PDO 溢出、CAN ID 冲突、外设冲突（TIM / UART / I2C / RC 串口）与固件限制
-  - 内置 4 套预设模板 + 浏览器 `localStorage` 自动保存
+- **三栏工程工作台**：
+  - 左侧 **总线拓扑树**：直观展示 Master → 菊花链 Slave → Task 层级与 Tx/Rx PDO 负载条。
+  - 中间 **参数检查器**：按节点聚焦编辑主站参数、从站属性、可点击跳转的 PDO 字节标尺、表格化电机 PID 矩阵与 ROS 2 话题映射。
+  - 右侧 **实时输出面板**（支持拖拽调宽）：同屏查看 `YAML` 实时代码、可分段高亮的 `SDO arg_buf` 十六进制字节流，以及可点击定位的实时诊断列表。
+- **完整支持 3 种通用从站模块与全部 14 种官方任务**：
+  - `H750 Universal Module`（`0x03`, 80/80B）
+  - `H750 Universal Module (Large PDO V.)`（`0x04`, 112/80B）
+  - `HPM6E80 Universal Module`（`0x05`, 80/80B，自动约束单路 CAN1 + DJI Motor）
+- **双向 YAML 兼容**：
+  - 支持拖放或粘贴导入已有 `config.yaml`（完整解析 `!uint8_t`、`!uint16_t`、`!uint32_t`、`!float`、`!std::string` 标签）。
+  - 支持切换 `Rust 完整模式` 与 `官方 EcatV2 纯净模式` 导出（快捷键 `Ctrl+S`）。
+- **浅色 / 深色工程主题切换** + 浏览器 `localStorage` 自动保存。
 
 ## 本地开发与构建
 
@@ -28,13 +24,9 @@ cd apps/task-editor
 npm install
 npm run dev      # 启动本地开发服务器 (http://localhost:5173)
 npm test         # 运行协议编译与 YAML 双向测试
-npm run build    # 构建生产静态文件到 dist/
+npm run build    # 类型检查并构建生产静态文件到 dist/
 ```
 
-## 部署到 GitHub Pages（免费）
+## 部署到 GitHub Pages
 
-仓库根目录已内置 `.github/workflows/deploy-task-editor.yml`：
-
-1. 将本仓库推送到 GitHub（确保仓库为 **Public**）。
-2. 在 GitHub 仓库打开 **Settings → Pages → Build and deployment → Source**，选择 **GitHub Actions**。
-3. 推送到 `main` 分支后自动构建发布，几分钟后即可访问 `https://<用户名>.github.io/<仓库名>/`。
+仓库已内置 `.github/workflows/deploy-task-editor.yml`，推送 `apps/task-editor/**` 到 `main` 分支后自动运行协议测试并部署至 GitHub Pages。

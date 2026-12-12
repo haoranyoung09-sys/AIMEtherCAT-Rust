@@ -39,12 +39,11 @@ watch(
 
 const isValid = computed(() => {
   const s = text.value.trim()
-  if (/^0x[0-9a-fA-F]+$/.test(s)) return true
-  if (/^\d+$/.test(s)) return true
-  return false
+  return /^0x[0-9a-fA-F]+$/.test(s) || /^\d+$/.test(s)
 })
 
-function onInput(val: string) {
+function onInput(event: Event) {
+  const val = (event.target as HTMLInputElement).value
   text.value = val
   const s = val.trim()
   if (/^0x[0-9a-fA-F]+$/.test(s)) {
@@ -61,24 +60,17 @@ function onBlur() {
 </script>
 
 <template>
-  <el-input
-    :model-value="text"
+  <input
+    type="text"
+    :value="text"
     :disabled="disabled"
     :placeholder="placeholder"
-    class="hex-input"
+    spellcheck="false"
+    autocomplete="off"
+    class="field-input mono"
     :class="{ 'is-invalid': !isValid }"
     @focus="isFocused = true"
     @input="onInput"
     @blur="onBlur"
   />
 </template>
-
-<style scoped>
-.hex-input :deep(.el-input__inner) {
-  font-family: var(--mono-font);
-}
-
-.hex-input.is-invalid :deep(.el-input__wrapper) {
-  box-shadow: 0 0 0 1px #ef4444 inset;
-}
-</style>
