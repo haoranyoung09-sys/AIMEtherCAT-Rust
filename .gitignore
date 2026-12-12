@@ -19,3 +19,7 @@ __pycache__/
 
 # C++ build directories
 examples/**/build/
+
+# Web TaskEditor build artifacts
+apps/task-editor/node_modules/
+apps/task-editor/dist/

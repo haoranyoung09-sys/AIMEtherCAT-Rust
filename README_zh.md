@@ -2,33 +2,36 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-面向 **AIM Robotics** 的 Rust EtherCAT 主站与协议栈，针对 **STM32H750 + AX58100** 从站设计，支持 1 kHz 周期性 PDO 数据交换、CAN-over-EtherCAT 外设编解码与机器人控制。
+面向 **[AIMEtherCAT](https://github.com/AIMEtherCAT/)** 生态的 Rust EtherCAT 主站、协议栈与诊断工具链，全面对齐官方 `EcatV2_Master`、`EcatV2_AX58100_H750_Universal`、`EcatV2_AX58100_H723_Universal` 与 `TaskEditor`。
 
 ---
 
-## 架构与工作区结构
+## 核心特性（对齐 AIMEtherCAT EcatV2）
 
-工作区按开发阶段采用分层架构（详见 [`Cargo.toml`](Cargo.toml)）：
+- **原生兼容 TaskEditor YAML 配置**：直接解析 [AIMEtherCAT/TaskEditor](https://github.com/AIMEtherCAT/TaskEditor) 生成的未修改 `config.yaml`（完整支持 `!uint8_t`、`!uint16_t`、`!uint32_t`、`!float`、`!std::string` 等自定义 YAML 标签），自动校验 `sdo_len` 与 PDO 越界/重叠，并编译出与 C++ `EcatV2_Master` 逐字节一致的 SDO `arg_buf`。
+- **通用从站线级协议（`#![no_std]`）**：完整实现官方 `AimUniversalModule` 协议——支持 `H750UniversalModule`（`0x03`, 80/80B）、`H750UniversalModule Large PDO V.`（`0x04`, 80/112B）和 `HPM6E80UniversalModule`（`0x05`, 80/80B）——包含 CoE SDO `0x1018:04`（序列号 SN）、`0x100A:00`（固件版本校验）、`0x8000:00`（`sdo_len`）、逐字节 PDO 参数握手（`send_arg`）及 `master_status`/`slave_status` 往返时延（RTT）测算。
+- **全部 14 种官方任务编解码（`#![no_std]`）**：
+  - **电机执行器**：大疆电机（`0x05`，电流/速度/单圈位置板载 PID）、达妙电机（`0x0C`，MIT/位置限速/速度）、瓴控电机（`0x02`，全部 8 种单机与广播模式）、本末直驱电机（`0x0F`）。
+  - **遥控器**：DJI DBUS/DR16（`0x01`）、SBUS 16 通道（`0x0B`）、DJI VT13 图传遥控（`0x0E`）。
+  - **传感器与电源**：超核 HIPNUC IMU CAN HI92（`0x03`）、MS5837-30BA 深度气压计（`0x08`）、UAVCAN CAN PMU（`0x0A`，IEEE-754 `f16`）、超级电容（`0x0D`）。
+  - **PWM / 电调**：DSHOT600（`0x04`）、板载 4 路 PWM（`0x06`）、外置 UART 16 路舵机板 PWM（`0x07`）。
+- **容错与虚拟从站仿真**：实现 `DeviceRegistry`、`Watchdog`、断线保护策略（`KeepLast` / `ResetToDefault`）、断线重连参数重发与输出恢复、异板 SN 误插拒绝，以及高保真 `MockBackend` STM32H750 虚拟从站固件仿真器。
 
-### 第一阶段 — 协议层、主站驱动与调试 CLI（已启用）
+---
+
+## 工作区结构
 
 | Crate / 应用 | 层级 | 说明 |
 | --- | --- | --- |
-| [`crates/aim-ecat-protocol`](crates/aim-ecat-protocol) | **L0 协议层** | 兼容 `#![no_std]` 的 PDO 内存布局（`SlaveRxPdo` 100 字节 / `SlaveTxPdo` 104 字节 / `CanSlot` 12 字节）、YAML 拓扑配置解析（`TopologyConfig`），以及大疆电机（`M3508` / `GM6020` / `M2006`）、达妙电机、IMU 和遥控器（`DR16` / `SBUS`）帧编解码。 |
-| [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 主站层** | `EcatMaster` 状态机与周期 PDO 收发循环、`TransportBackend` 抽象与 `MockBackend` 环回后端（预留 `ethercrab` 真实网卡后端）、`Watchdog` 超时自动置零力矩急停、`DoubleBuffer` 双缓冲状态隔离，以及用于 Linux 实时调度（`SCHED_FIFO`）和周期抖动统计的 `RtConfig` / `JitterStats`。 |
-| [`apps/ecat-cli`](apps/ecat-cli) | **调试 CLI** | 硬件联调与诊断命令行工具，提供 `scan`、`monitor`、`jog` 子命令。 |
-
-### 第二、三阶段 — 桥接、电控与多语言示例（规划 / 脚手架）
-
-- `crates/aim-ctrl-core` — 核心控制与 HAL 抽象
-- `apps/robot-infantry`、`apps/ecat-daemon` — 机器人应用与守护进程
-- `bridges/` — `aim-bridge-ros2`、`aim-bridge-ipc`、`aim-ffi-c`、`aim-ffi-py`
-- `examples/` — `cpp_ffi_demo`、`cpp_ros2_pkg`、`python_motor_test`
+| [`crates/aim-ecat-protocol`](crates/aim-ecat-protocol) | **L0 协议层** | `#![no_std]` 线级 PDO 帧（`UniversalRxPdo`/`UniversalTxPdo`、`ArgTransferFrame`）、小端序编解码（含 `f16`）、14 种官方任务编解码与 SDO 参数序列化，以及 `std` 下的 TaskEditor YAML 解析校验器。 |
+| [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 主站层** | `DeviceRegistry`、`AimUniversalModule` 握手与热恢复状态机、`EcatMaster` 周期主站循环、`TransportBackend` 与 `MockBackend` 虚拟从站仿真器、`Watchdog`、`DoubleBuffer`、`RtConfig`、`JitterStats` 与 `LatencyStats`。 |
+| [`apps/ecat-cli`](apps/ecat-cli) | **调试 CLI** | 提供 `validate`、`dump-sdo`、`scan`、`monitor`、`jog` 子命令，用于配置校验、SDO 字节排查与无硬件联调。 |
 
 ### 配置与文档
 
-- [`configs/topology/ax58100_bench.yaml`](configs/topology/ax58100_bench.yaml) — 1 kHz 单从站桌面联调拓扑配置示例
-- [`docs/ax58100_pdo_map.md`](docs/ax58100_pdo_map.md) — STM32H750 + AX58100 EtherCAT PDO 字节偏移协议对照表
+- [`configs/topology/ax58100_bench.yaml`](configs/topology/ax58100_bench.yaml) — 单从站桌面联调 TaskEditor 配置（大疆电机 + 超核 IMU + DJI RC）
+- [`configs/topology/robot_full_example.yaml`](configs/topology/robot_full_example.yaml) — 多任务大 PDO（`0x04`）机器人配置（DJI RC + DM MIT + LK 广播 4 电机 + 超电 + 超核 IMU）
+- [`docs/ax58100_pdo_map.md`](docs/ax58100_pdo_map.md) — AIMEtherCAT Universal Module SDO/PDO 握手与 14 种任务字节偏移规范
 
 ---
 
@@ -41,28 +44,31 @@
 ### 编译与测试
 
 ```bash
+# 运行工作区全部单元测试与集成测试（含 SDO 握手与断线热恢复测试）
 cargo test
+
+# 验证 L0 协议层在裸机 no_std 模式下编译通过
+cargo check -p aim-ecat-protocol --no-default-features
 ```
 
-### 运行 `ecat-cli`（Mock 环回模式）
-
-`ecat-cli` 默认开启 `--mock` 环回模式，无需真实 EtherCAT 硬件即可在主机上测试 1 kHz 周期性 PDO 收发流程：
+### 运行 `ecat-cli`
 
 ```bash
-# 扫描拓扑配置 / Mock 总线
+# 校验 TaskEditor YAML（检查 sdo_len、PDO 越界与偏移重叠）
+cargo run -p ecat-cli -- --config configs/topology/ax58100_bench.yaml validate
+cargo run -p ecat-cli -- --config configs/topology/robot_full_example.yaml validate
+
+# 导出编译后的 SDO arg_buf 十六进制字节流（便于与下位机固件逐字节核对）
+cargo run -p ecat-cli -- --config configs/topology/ax58100_bench.yaml dump-sdo
+
+# 扫描总线并读取从站序列号（0x1018:04）与固件版本（0x100A:00）
 cargo run -p ecat-cli -- scan
 
-# 以 1 kHz 运行周期性 PDO 监控（1000 个周期）
-cargo run -p ecat-cli -- monitor -n 1000
+# 运行完整 SDO 参数握手 + 1 kHz 周期监控（打印 RTT 时延、抖动与全任务解码遥测）
+cargo run -p ecat-cli -- --config configs/topology/robot_full_example.yaml monitor -n 500
 
-# 点动测试：从站 0、CAN 总线 0、0 号电机（电流限制在 [-3000, 3000]）
-cargo run -p ecat-cli -- jog --slave 0 --bus 0 --motor-idx 0 --current 500 --duration-ms 500
-```
-
-可通过 `--config` 指定自定义拓扑 YAML 文件：
-
-```bash
-cargo run -p ecat-cli -- --config configs/topology/ax58100_bench.yaml scan
+# 安全点动测试：对从站 0 的任务 0（0 号电机槽位）施加限幅电流并自动归零停机
+cargo run -p ecat-cli -- jog --slave 0 --task 0 --motor-idx 0 --value 500 --duration-ms 300
 ```
 
 ---

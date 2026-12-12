@@ -1,22 +1,49 @@
-# Phase 1 桌面联调拓扑配置（STM32H750 + AX58100 单从站测试台）
-interface: eth0
-cycle_us: 1000            # 1 kHz EtherCAT 周期
-watchdog_timeout_ms: 20   # 20 ms 未刷新控制指令自动置零力矩
+# AIMEtherCAT TaskEditor 兼容配置 — STM32H750 + AX58100 单从站桌面联调台
+# 可直接与官方 AIMEtherCAT/TaskEditor 及 EcatV2_Master 互操作
+interface: enp2s0
+cycle_us: 1000
+watchdog_timeout_ms: 20
+rt_cpu: 2
 
 slaves:
-  - name: h750_ax58100_bench
-    position: 0
-    # 与实际 AX58100 ESI XML 对齐后填写
-    vendor_id: 0x00000B95
-    product_code: 0x00058100
-    tasks:
-      - name: test_motor_1
-        kind: dji_m3508
-        bus: 0
-        can_id: 0x201
-        pdo_slot: 0
-      - name: onboard_imu
-        kind: imu
-        bus: 0
-        can_id: 0x301
-        pdo_slot: 1
+  - sn4587574:
+      # 可选：0x03 = H750 Universal (80/80B), 0x04 = H750 Large PDO (80/112B), 0x05 = HPM6E80 (80/80B)
+      module_type: !uint32_t 0x03
+      sdo_len: !uint16_t 42
+      task_count: !uint8_t 3
+      latency_pub_topic: !std::string '/ecat/sn4587574/latency'
+
+      tasks:
+        - app_1:
+            sdowrite_task_type: !uint8_t 5
+            conf_connection_lost_read_action: !uint8_t 0x02
+            sdowrite_connection_lost_write_action: !uint8_t 0x02
+            pub_topic: !std::string '/ecat/sn4587574/app1/read'
+            pdoread_offset: !uint16_t 0
+            sub_topic: !std::string '/ecat/sn4587574/app1/write'
+            pdowrite_offset: !uint16_t 0
+            sdowrite_control_period: !uint16_t 1
+            sdowrite_can_packet_id: !uint32_t 0x200
+            sdowrite_motor1_can_id: !uint32_t 0x201
+            sdowrite_motor2_can_id: !uint32_t 0
+            sdowrite_motor3_can_id: !uint32_t 0
+            sdowrite_motor4_can_id: !uint32_t 0
+            sdowrite_can_inst: !uint8_t 1
+            sdowrite_motor1_control_type: !uint8_t 1
+
+        - app_2:
+            sdowrite_task_type: !uint8_t 3
+            conf_connection_lost_read_action: !uint8_t 0x02
+            pub_topic: !std::string '/ecat/sn4587574/app2/read'
+            pdoread_offset: !uint16_t 9
+            sdowrite_can_inst: !uint8_t 1
+            sdowrite_packet1_id: !uint32_t 0x181
+            sdowrite_packet2_id: !uint32_t 0x281
+            sdowrite_packet3_id: !uint32_t 0x381
+            conf_frame_name: !std::string 'imu_link'
+
+        - app_3:
+            sdowrite_task_type: !uint8_t 1
+            conf_connection_lost_read_action: !uint8_t 0x02
+            pub_topic: !std::string '/ecat/sn4587574/app3/read'
+            pdoread_offset: !uint16_t 30

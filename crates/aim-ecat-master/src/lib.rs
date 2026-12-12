@@ -1,17 +1,24 @@
 //! L1 EtherCAT Master Driver Layer (`aim-ecat-master`).
 //!
-//! Responsibilities:
-//! - EtherCAT bus initialization, state machine, and cyclic PDO exchange (`master`)
-//! - Linux RT thread pinning, `SCHED_FIFO`, and cycle jitter telemetry (`realtime`)
-//! - Watchdog timeout detection and automatic zero-torque e-stop (`watchdog`)
-//! - Double-buffered snapshot store isolating master I/O from control loops (`store`)
+//! Aligned with `AIMEtherCAT/EcatV2_Master`, providing:
+//! - [`DeviceRegistry`] keyed by `(vendor_id, product_code)` (`H750`, `H750 Large PDO`, `HPM6E80`)
+//! - [`AimUniversalModule`] SDO identification, byte-by-byte PDO arg handshake, RTT latency,
+//!   connection-lost policies (`KeepLast` / `ResetToDefault`), and hot-reconnect recovery
+//! - [`TransportBackend`] abstraction + high-fidelity [`MockBackend`] virtual firmware simulator
+//! - [`EcatMaster`] cyclic loop, health checker, [`Watchdog`], [`DoubleBuffer`], and [`RtConfig`]
 
+pub mod backend;
 pub mod master;
 pub mod realtime;
+pub mod registry;
 pub mod store;
+pub mod universal_module;
 pub mod watchdog;
 
-pub use master::{EcatMaster, EcatState, MasterError, MockBackend, TransportBackend};
-pub use realtime::{JitterStats, RtConfig};
+pub use backend::{DiscoveredSlave, MockBackend, MockUniversalSlave, TransportBackend};
+pub use master::{BusSnapshot, EcatMaster, EcatState, MasterError};
+pub use realtime::{JitterStats, LatencyStats, RtConfig};
+pub use registry::{DeviceEntry, DeviceRegistry, RegisteredKind};
 pub use store::DoubleBuffer;
+pub use universal_module::{AimUniversalModule, SlaveSnapshot, TaskSnapshot};
 pub use watchdog::{Watchdog, WatchdogState};
