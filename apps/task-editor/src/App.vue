@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import ConfigGenerator from './components/ConfigGenerator.vue'
 import ImportYamlDialog from './components/ImportYamlDialog.vue'
-import OutputInspector, { type OutputTab } from './components/OutputInspector.vue'
 import PdoBar from './components/PdoBar.vue'
 import TaskForm from './components/TaskForm.vue'
-import TaskPickerModal from './components/TaskPickerModal.vue'
 import ToastHost from './components/ToastHost.vue'
 import { pushToast } from './composables/useToast'
 import {
+  ACTUATOR_TASK_IDS,
   MODULE_LIST,
   MODULE_SPECS,
+  SENSOR_TASK_IDS,
   TASK_CATALOG,
   createDefaultTask,
   describeTaskSummary,
@@ -29,24 +30,17 @@ import {
 const STORAGE_KEY = 'aim-ecat-task-editor-v1'
 const THEME_KEY = 'aim-ecat-task-editor-theme'
 
-type Selection =
-  | { kind: 'master' }
-  | { kind: 'slave'; slaveId: string }
-  | { kind: 'task'; slaveId: string; taskId: string }
+type MainTab = 'settings' | 'generator'
 
 const theme = ref<'light' | 'dark'>('light')
+const activeTab = ref<MainTab>('settings')
 const exportMode = ref<ExportMode>('rust-full')
-const outputTab = ref<OutputTab>('yaml')
-const showRightPane = ref(true)
-const rightPaneWidth = ref(420)
-const isResizing = ref(false)
 
 const importDialogOpen = ref(false)
 const confirmClearOpen = ref(false)
+const confirmExportErrOpen = ref(false)
 const presetMenuOpen = ref(false)
-const addModuleMenuOpen = ref(false)
-const taskPickerSlaveId = ref<string | null>(null)
-const quickDropActive = ref(false)
+const dragOverlayVisible = ref(false)
 
 const settings = reactive<TopologySettings>({
   interfaceName: 'enp2s0',
@@ -56,7 +50,10 @@ const settings = reactive<TopologySettings>({
 })
 
 const slaves = ref<SlaveInstance[]>([])
-const selection = ref<Selection>({ kind: 'master' })
+
+// Expansion states for nested tables (allows opening multiple modules/tasks at once)
+const expandedSlaves = reactive<Record<string, boolean>>({})
+const expandedTasks = reactive<Record<string, boolean>>({})
 
 function initTheme() {
   try {
@@ -93,7 +90,7 @@ function loadPersistedState() {
       exportMode.value = parsed.exportMode
     }
     if (slaves.value.length > 0) {
-      selection.value = { kind: 'slave', slaveId: slaves.value[0].id }
+      expandedSlaves[slaves.value[0].id] = true
     }
   } catch {
     // ignore corrupt storage
@@ -129,6 +126,20 @@ const compiledSlaveMap = computed(() => {
   return m
 })
 
+const duplicateSnSet = computed(() => {
+  const counts = new Map<string, number>()
+  for (const s of slaves.value) {
+    const key = s.sn.trim()
+    if (!key) continue
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const dups = new Set<string>()
+  for (const [k, v] of counts.entries()) {
+    if (v > 1) dups.add(k)
+  }
+  return dups
+})
+
 const totalTasks = computed(() => slaves.value.reduce((acc, s) => acc + s.tasks.length, 0))
 const errorCount = computed(
   () => compiled.value.diagnostics.filter((d) => d.level === 'error').length,
@@ -136,113 +147,81 @@ const errorCount = computed(
 const warningCount = computed(
   () => compiled.value.diagnostics.filter((d) => d.level === 'warning').length,
 )
-const cycleHz = computed(() => Math.round(1_000_000 / Math.max(settings.cycleUs || 1000, 1)))
-
-const selectedSlaveId = computed(() =>
-  selection.value.kind === 'master' ? null : selection.value.slaveId,
-)
-const selectedTaskId = computed(() =>
-  selection.value.kind === 'task' ? selection.value.taskId : null,
-)
-
-const activeSlave = computed(() => {
-  if (!selectedSlaveId.value) return null
-  return slaves.value.find((s) => s.id === selectedSlaveId.value) ?? null
-})
-
-const activeSlaveIndex = computed(() => {
-  if (!activeSlave.value) return -1
-  return slaves.value.findIndex((s) => s.id === activeSlave.value!.id)
-})
-
-const activeCompiledSlave = computed(() => {
-  if (!activeSlave.value) return null
-  return compiledSlaveMap.value.get(activeSlave.value.id) ?? null
-})
-
-const activeTask = computed(() => {
-  if (selection.value.kind !== 'task' || !activeSlave.value) return null
-  const tid = selection.value.taskId
-  return activeSlave.value.tasks.find((t) => t.id === tid) ?? null
-})
-
-const activeTaskIndex = computed(() => {
-  if (!activeSlave.value || !activeTask.value) return -1
-  return activeSlave.value.tasks.findIndex((t) => t.id === activeTask.value!.id)
-})
-
-const activeCompiledTask = computed(() => {
-  if (!activeCompiledSlave.value || !activeTask.value) return null
-  return activeCompiledSlave.value.tasks.find((t) => t.taskId === activeTask.value!.id) ?? null
-})
-
-const taskPickerSlave = computed(() => {
-  if (!taskPickerSlaveId.value) return null
-  return slaves.value.find((s) => s.id === taskPickerSlaveId.value) ?? null
-})
 
 const presetSummaries = computed(() =>
   PRESET_TEMPLATES.map((p) => {
     const built = p.build()
-    const c = compileTopology(built.settings, built.slaves, 'rust-full')
-    const modules = [...new Set(built.slaves.map((s) => MODULE_SPECS[s.moduleType].shortName))]
     const taskCount = built.slaves.reduce((acc, s) => acc + s.tasks.length, 0)
-    const txTotal = c.slaves.reduce((acc, s) => acc + s.txPdoUsed, 0)
-    const rxTotal = c.slaves.reduce((acc, s) => acc + s.rxPdoUsed, 0)
     return {
       id: p.id,
       name: p.name,
       desc: p.desc,
       slaveCount: built.slaves.length,
       taskCount,
-      modules,
-      txTotal,
-      rxTotal,
     }
   }),
 )
 
-function moduleBadge(code: ModuleTypeCode): string {
-  if (code === 0x04) return 'H750-L'
-  if (code === 0x05) return '6E80'
-  return 'H750'
+function isSnInvalid(slave: SlaveInstance): boolean {
+  const s = slave.sn.trim()
+  if (!/^\d+$/.test(s)) return true
+  const n = Number(s)
+  if (!Number.isSafeInteger(n) || n < 0 || n > 0xffffffff) return true
+  return duplicateSnSet.value.has(s)
+}
+
+function isTaskAllowed(moduleType: ModuleTypeCode, tid: TaskTypeId): boolean {
+  const spec = MODULE_SPECS[moduleType]
+  return !spec.allowedTaskTypes || spec.allowedTaskTypes.includes(tid)
+}
+
+function taskButtonTooltip(tid: TaskTypeId): string {
+  const meta = TASK_CATALOG[tid]
+  const sample = createDefaultTask(tid, '0', 1)
+  const { readLen, writeLen } = getTaskPdoSizes(sample)
+  const parts: string[] = [meta.busLabel]
+  if (readLen > 0) parts.push(`Tx ${readLen}B`)
+  if (writeLen > 0) parts.push(`Rx ${writeLen}B`)
+  return `${meta.name} (${parts.join(' · ')})`
 }
 
 function addModule(moduleType: ModuleTypeCode) {
-  const nextSn = String(100001 + slaves.value.length)
+  let candidate = 100001 + slaves.value.length
+  const used = new Set(slaves.value.map((s) => s.sn.trim()))
+  while (used.has(String(candidate))) candidate++
+  const nextSn = String(candidate)
+
   const slave: SlaveInstance = {
     id: generateUid('slave'),
     moduleType,
     sn: nextSn,
-    latencyPubTopic: `/ecat/sn${nextSn}/latency`,
+    latencyPubTopic: '',
     tasks: [],
   }
   slaves.value.push(slave)
-  selection.value = { kind: 'slave', slaveId: slave.id }
-  addModuleMenuOpen.value = false
+  expandedSlaves[slave.id] = true
+  activeTab.value = 'settings'
 }
 
 function cloneSlave(slave: SlaveInstance) {
   const copy: SlaveInstance = JSON.parse(JSON.stringify(slave))
   copy.id = generateUid('slave')
   const numSn = Number(slave.sn)
-  copy.sn = Number.isFinite(numSn) ? String(numSn + 1) : `${slave.sn}_2`
-  copy.latencyPubTopic = `/ecat/sn${copy.sn}/latency`
+  copy.sn = Number.isFinite(numSn) && slave.sn.trim() !== '' ? String(numSn + 1) : `${slave.sn}_2`
+  if (copy.latencyPubTopic) {
+    copy.latencyPubTopic = `/ecat/sn${copy.sn}/latency`
+  }
   copy.tasks.forEach((t) => {
     t.id = generateUid('task')
   })
   slaves.value.push(copy)
-  selection.value = { kind: 'slave', slaveId: copy.id }
-  pushToast(`已克隆从站 sn${copy.sn}`, 'success')
+  expandedSlaves[copy.id] = true
+  pushToast(`已复制从站 sn${copy.sn}`, 'success')
 }
 
 function removeSlave(slaveId: string) {
-  const idx = slaves.value.findIndex((s) => s.id === slaveId)
   slaves.value = slaves.value.filter((s) => s.id !== slaveId)
-  if (selectedSlaveId.value === slaveId) {
-    const next = slaves.value[idx] ?? slaves.value[idx - 1]
-    selection.value = next ? { kind: 'slave', slaveId: next.id } : { kind: 'master' }
-  }
+  delete expandedSlaves[slaveId]
 }
 
 function moveSlave(index: number, delta: -1 | 1) {
@@ -252,39 +231,6 @@ function moveSlave(index: number, delta: -1 | 1) {
   const [item] = arr.splice(index, 1)
   arr.splice(target, 0, item)
   slaves.value = arr
-}
-
-function openTaskPicker(slaveId: string) {
-  taskPickerSlaveId.value = slaveId
-}
-
-function addTaskToSlave(slave: SlaveInstance, typeId: TaskTypeId) {
-  const spec = MODULE_SPECS[slave.moduleType]
-  if (spec.allowedTaskTypes && !spec.allowedTaskTypes.includes(typeId)) return
-  const task = createDefaultTask(typeId, slave.sn, slave.tasks.length + 1, spec.forcedCanInst)
-  slave.tasks.push(task)
-  selection.value = { kind: 'task', slaveId: slave.id, taskId: task.id }
-  taskPickerSlaveId.value = null
-}
-
-function removeTask(slave: SlaveInstance, taskId: string) {
-  const idx = slave.tasks.findIndex((t) => t.id === taskId)
-  slave.tasks = slave.tasks.filter((t) => t.id !== taskId)
-  if (selectedTaskId.value === taskId) {
-    const next = slave.tasks[idx] ?? slave.tasks[idx - 1]
-    selection.value = next
-      ? { kind: 'task', slaveId: slave.id, taskId: next.id }
-      : { kind: 'slave', slaveId: slave.id }
-  }
-}
-
-function moveTask(slave: SlaveInstance, index: number, delta: -1 | 1) {
-  const target = index + delta
-  if (target < 0 || target >= slave.tasks.length) return
-  const arr = [...slave.tasks]
-  const [item] = arr.splice(index, 1)
-  arr.splice(target, 0, item)
-  slave.tasks = arr
 }
 
 function onModuleTypeChange(slave: SlaveInstance, newType: ModuleTypeCode) {
@@ -298,30 +244,147 @@ function onModuleTypeChange(slave: SlaveInstance, newType: ModuleTypeCode) {
   }
 }
 
+function upgradeToLargePdo(slave: SlaveInstance) {
+  slave.moduleType = 0x04
+  pushToast(`sn${slave.sn || '0'} 已切换为 H750 Large PDO V. (112B)`, 'success')
+}
+
+function addTaskToSlave(slave: SlaveInstance, typeId: TaskTypeId) {
+  if (!isTaskAllowed(slave.moduleType, typeId)) return
+  const spec = MODULE_SPECS[slave.moduleType]
+  const task = createDefaultTask(typeId, slave.sn, slave.tasks.length + 1, spec.forcedCanInst)
+  // Keep topics empty by default so dynamic placeholder reflects live SN / app index, matching reference behavior
+  task.pubTopic = ''
+  task.subTopic = ''
+  slave.tasks.push(task)
+  expandedTasks[task.id] = true
+}
+
+function removeTask(slave: SlaveInstance, taskId: string) {
+  slave.tasks = slave.tasks.filter((t) => t.id !== taskId)
+  delete expandedTasks[taskId]
+}
+
+function moveTask(slave: SlaveInstance, index: number, delta: -1 | 1) {
+  const target = index + delta
+  if (target < 0 || target >= slave.tasks.length) return
+  const arr = [...slave.tasks]
+  const [item] = arr.splice(index, 1)
+  arr.splice(target, 0, item)
+  slave.tasks = arr
+}
+
+function toggleAllTasksForSlave(slave: SlaveInstance) {
+  const anyExpanded = slave.tasks.some((t) => expandedTasks[t.id])
+  for (const t of slave.tasks) {
+    expandedTasks[t.id] = !anyExpanded
+  }
+}
+
+function focusTaskInSlave(slaveId: string, taskId: string) {
+  expandedSlaves[slaveId] = true
+  expandedTasks[taskId] = true
+  nextTick(() => {
+    const el = document.getElementById(`task-row-${taskId}`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
+}
+
+function jumpToNode(slaveId: string | undefined, taskId?: string) {
+  activeTab.value = 'settings'
+  if (!slaveId) return
+  expandedSlaves[slaveId] = true
+  if (taskId) {
+    expandedTasks[taskId] = true
+  }
+  nextTick(() => {
+    const el = taskId
+      ? document.getElementById(`task-row-${taskId}`)
+      : document.getElementById(`slave-row-${slaveId}`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
+}
+
 function applyPreset(presetId: string) {
   const preset = PRESET_TEMPLATES.find((p) => p.id === presetId)
   if (!preset) return
   const built = preset.build()
   Object.assign(settings, built.settings)
   slaves.value = built.slaves
-  selection.value = built.slaves[0]
-    ? { kind: 'slave', slaveId: built.slaves[0].id }
-    : { kind: 'master' }
+  for (const k of Object.keys(expandedSlaves)) delete expandedSlaves[k]
+  for (const k of Object.keys(expandedTasks)) delete expandedTasks[k]
+  if (built.slaves[0]) {
+    expandedSlaves[built.slaves[0].id] = true
+  }
   presetMenuOpen.value = false
+  activeTab.value = 'settings'
   pushToast(`已载入预设：${preset.name}`, 'success')
 }
 
 function handleImported(payload: ImportedTopology) {
   Object.assign(settings, payload.settings)
   slaves.value = payload.slaves
-  selection.value = payload.slaves[0]
-    ? { kind: 'slave', slaveId: payload.slaves[0].id }
-    : { kind: 'master' }
+  for (const k of Object.keys(expandedSlaves)) delete expandedSlaves[k]
+  for (const k of Object.keys(expandedTasks)) delete expandedTasks[k]
+  if (payload.slaves[0]) {
+    expandedSlaves[payload.slaves[0].id] = true
+  }
+  activeTab.value = 'settings'
 }
 
-function handleQuickFileDrop(event: DragEvent) {
-  quickDropActive.value = false
-  const file = event.dataTransfer?.files?.[0]
+function doDownloadFile() {
+  if (slaves.value.length === 0) return
+  const blob = new Blob([compiled.value.fullYaml], { type: 'text/yaml;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'config.yaml'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+  pushToast('已导出 config.yaml', 'success')
+}
+
+function requestDownload() {
+  if (slaves.value.length === 0) return
+  if (errorCount.value > 0) {
+    confirmExportErrOpen.value = true
+    return
+  }
+  doDownloadFile()
+}
+
+function confirmClearAll() {
+  slaves.value = []
+  for (const k of Object.keys(expandedSlaves)) delete expandedSlaves[k]
+  for (const k of Object.keys(expandedTasks)) delete expandedTasks[k]
+  confirmClearOpen.value = false
+  pushToast('已清空全部模块', 'info')
+}
+
+// Drag & Drop YAML anywhere on window
+let dragDepth = 0
+function onWindowDragEnter(e: DragEvent) {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    dragDepth++
+    dragOverlayVisible.value = true
+  }
+}
+function onWindowDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragOverlayVisible.value = false
+}
+function onWindowDragOver(e: DragEvent) {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    e.preventDefault()
+  }
+}
+function onWindowDrop(e: DragEvent) {
+  e.preventDefault()
+  dragDepth = 0
+  dragOverlayVisible.value = false
+  const file = e.dataTransfer?.files?.[0]
   if (!file) return
   const reader = new FileReader()
   reader.onload = () => {
@@ -336,1022 +399,654 @@ function handleQuickFileDrop(event: DragEvent) {
   reader.readAsText(file, 'utf-8')
 }
 
-function quickDownload() {
-  if (slaves.value.length === 0) return
-  const blob = new Blob([compiled.value.fullYaml], { type: 'text/yaml;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'config.yaml'
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
-  pushToast('已导出 config.yaml', 'success')
-}
-
-function confirmClearAll() {
-  slaves.value = []
-  selection.value = { kind: 'master' }
-  confirmClearOpen.value = false
-  pushToast('已清空拓扑配置', 'info')
-}
-
-function jumpToNode(slaveId: string | undefined, taskId?: string) {
-  if (!slaveId) {
-    selection.value = { kind: 'master' }
-    return
-  }
-  const slave = slaves.value.find((s) => s.id === slaveId)
-  if (!slave) return
-  if (taskId && slave.tasks.some((t) => t.id === taskId)) {
-    selection.value = { kind: 'task', slaveId, taskId }
-  } else {
-    selection.value = { kind: 'slave', slaveId }
-  }
-}
-
-function toggleRtCpu() {
-  settings.rtCpu = settings.rtCpu === null ? 2 : null
-}
-
-function stepTask(delta: -1 | 1) {
-  if (!activeSlave.value || activeTaskIndex.value < 0) return
-  const target = activeSlave.value.tasks[activeTaskIndex.value + delta]
-  if (target) {
-    selection.value = { kind: 'task', slaveId: activeSlave.value.id, taskId: target.id }
-  }
-}
-
-// Right pane resize handle
-function startResize(e: MouseEvent) {
-  isResizing.value = true
-  const startX = e.clientX
-  const startW = rightPaneWidth.value
-
-  const onMove = (ev: MouseEvent) => {
-    const next = Math.min(680, Math.max(300, startW + (startX - ev.clientX)))
-    rightPaneWidth.value = next
-  }
-  const onUp = () => {
-    isResizing.value = false
-    window.removeEventListener('mousemove', onMove)
-    window.removeEventListener('mouseup', onUp)
-  }
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
-}
-
 function onGlobalClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null
   if (!target?.closest('.popover-anchor')) {
     presetMenuOpen.value = false
-    addModuleMenuOpen.value = false
   }
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
-    quickDownload()
+    requestDownload()
   } else if (e.key === 'Escape') {
     presetMenuOpen.value = false
-    addModuleMenuOpen.value = false
     confirmClearOpen.value = false
+    confirmExportErrOpen.value = false
   }
 }
 
 onMounted(() => {
   window.addEventListener('click', onGlobalClick)
   window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('dragenter', onWindowDragEnter)
+  window.addEventListener('dragleave', onWindowDragLeave)
+  window.addEventListener('dragover', onWindowDragOver)
+  window.addEventListener('drop', onWindowDrop)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('click', onGlobalClick)
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('dragenter', onWindowDragEnter)
+  window.removeEventListener('dragleave', onWindowDragLeave)
+  window.removeEventListener('dragover', onWindowDragOver)
+  window.removeEventListener('drop', onWindowDrop)
 })
 </script>
 
 <template>
-  <div class="wb-shell" :class="{ 'is-resizing': isResizing }">
-    <!-- Top Command Bar -->
-    <header class="wb-topbar">
-      <div class="topbar-left">
-        <div class="brand-mark" @click="selection = { kind: 'master' }">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="2" y="2" width="20" height="20" rx="4" fill="currentColor" class="mark-bg" />
-            <path d="M7 8h4M7 12h10M7 16h6" stroke="#f97316" stroke-width="2" stroke-linecap="square" />
-            <circle cx="16" cy="8" r="2" fill="#38bdf8" />
+  <div class="page-shell">
+    <div class="page-container">
+      <!-- Clean Header -->
+      <header class="page-header">
+        <div class="title-block">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="20" height="20" rx="5" fill="var(--accent)" />
+            <path d="M7 8h4M7 12h10M7 16h6" stroke="#ffffff" stroke-width="2" stroke-linecap="round" />
+            <circle cx="16.5" cy="8" r="2" fill="#fde047" />
           </svg>
-          <span class="brand-name">AIMEtherCAT</span>
-          <span class="brand-sep">/</span>
-          <span class="brand-app">TaskEditor</span>
+          <h1 class="page-title">AIMEtherCAT EtherCAT Module Configuration</h1>
         </div>
 
-        <div class="topbar-divider" />
-
-        <!-- Live Bus Telemetry -->
-        <button
-          type="button"
-          class="telemetry-pill mono"
-          title="编辑主站参数"
-          @click="selection = { kind: 'master' }"
-        >
-          <span>{{ settings.interfaceName || 'enp2s0' }}</span>
-          <span class="t-sep">·</span>
-          <span>{{ settings.cycleUs }}µs ({{ cycleHz }}Hz)</span>
-          <span class="t-sep">·</span>
-          <span>{{ slaves.length }}S / {{ totalTasks }}T</span>
-        </button>
-
-        <!-- Health Pill -->
-        <button
-          v-if="slaves.length > 0"
-          type="button"
-          class="health-btn mono"
-          :class="{
-            'is-err': errorCount > 0,
-            'is-warn': errorCount === 0 && warningCount > 0,
-            'is-ok': errorCount === 0 && warningCount === 0,
-          }"
-          @click="showRightPane = true; outputTab = 'diagnostics'"
-        >
-          <span class="health-dot" />
-          <span v-if="errorCount > 0">{{ errorCount }} 错误<template v-if="warningCount"> · {{ warningCount }} 警告</template></span>
-          <span v-else-if="warningCount > 0">{{ warningCount }} 警告</span>
-          <span v-else>校验通过</span>
-        </button>
-      </div>
-
-      <div class="topbar-right">
-        <!-- Preset Popover -->
-        <div class="popover-anchor">
-          <button
-            type="button"
-            class="btn"
-            @click.stop="presetMenuOpen = !presetMenuOpen; addModuleMenuOpen = false"
-          >
-            预设拓扑
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </button>
-
-          <div v-if="presetMenuOpen" class="popover-menu preset-menu">
-            <div class="popover-caption">硬件预设模板</div>
-            <button
-              v-for="p in presetSummaries"
-              :key="p.id"
-              type="button"
-              class="preset-opt"
-              @click="applyPreset(p.id)"
-            >
-              <div class="preset-opt-top">
-                <span class="preset-opt-name">{{ p.name }}</span>
-                <span class="mono preset-opt-stat">{{ p.slaveCount }}S · {{ p.taskCount }}T</span>
-              </div>
-              <div class="preset-opt-desc">{{ p.desc }}</div>
-            </button>
-          </div>
-        </div>
-
-        <button type="button" class="btn" @click="importDialogOpen = true">导入 YAML</button>
-
-        <button
-          type="button"
-          class="btn btn-primary"
-          :disabled="slaves.length === 0"
-          title="导出 config.yaml (Ctrl+S)"
-          @click="quickDownload"
-        >
-          导出 config.yaml
-        </button>
-
-        <div class="topbar-divider" />
-
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon"
-          :class="{ 'is-toggled': showRightPane }"
-          :title="showRightPane ? '收起输出面板' : '展开输出面板'"
-          @click="showRightPane = !showRightPane"
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <rect x="3" y="4" width="18" height="16" rx="2" />
-            <line x1="15" y1="4" x2="15" y2="20" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon"
-          :title="theme === 'light' ? '切换深色模式' : '切换浅色模式'"
-          @click="toggleTheme"
-        >
-          <svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-          </svg>
-          <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <circle cx="12" cy="12" r="4" />
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-          </svg>
-        </button>
-      </div>
-    </header>
-
-    <!-- 3-Pane Workbench Body -->
-    <div class="wb-body">
-      <!-- LEFT RAIL: Bus Topology Tree -->
-      <aside class="wb-rail">
-        <div class="rail-header">
-          <span class="section-label">总线拓扑</span>
-          <span class="mono rail-count">{{ slaves.length }} slaves</span>
-        </div>
-
-        <div class="rail-tree">
-          <!-- Master Root Node -->
-          <button
-            type="button"
-            class="tree-master"
-            :class="{ 'is-selected': selection.kind === 'master' }"
-            @click="selection = { kind: 'master' }"
-          >
-            <span class="node-icon master-icon">M</span>
-            <div class="tree-master-info">
-              <div class="tree-master-title">EtherCAT Master</div>
-              <div class="tree-master-sub mono">{{ settings.interfaceName || 'enp2s0' }} · {{ cycleHz }} Hz</div>
-            </div>
-          </button>
-
-          <!-- Daisy-Chain Slaves -->
-          <div v-if="slaves.length > 0" class="daisy-chain">
-            <div v-for="(slave, sIdx) in slaves" :key="slave.id" class="chain-branch">
-              <!-- Slave Node -->
-              <div
-                class="tree-slave"
-                :class="{
-                  'is-selected': selection.kind === 'slave' && selection.slaveId === slave.id,
-                  'has-err': compiledSlaveMap.get(slave.id)?.diagnostics.some((d) => d.level === 'error'),
-                }"
-                @click="selection = { kind: 'slave', slaveId: slave.id }"
-              >
-                <div class="slave-node-top">
-                  <span class="mono slave-idx">#{{ sIdx }}</span>
-                  <span class="mono slave-sn">sn{{ slave.sn || '—' }}</span>
-                  <span class="slave-mod mono">{{ moduleBadge(slave.moduleType) }}</span>
-                  <span
-                    v-if="compiledSlaveMap.get(slave.id)?.diagnostics.some((d) => d.level === 'error')"
-                    class="status-dot is-err"
-                    title="存在校验错误"
-                  />
-                  <span
-                    v-else-if="compiledSlaveMap.get(slave.id)?.diagnostics.some((d) => d.level === 'warning')"
-                    class="status-dot is-warn"
-                    title="存在警告"
-                  />
-                </div>
-
-                <!-- Mini Tx/Rx Spark Bars -->
-                <div v-if="compiledSlaveMap.get(slave.id)" class="mini-pdo">
-                  <div class="mini-bar" :title="`TxPDO ${compiledSlaveMap.get(slave.id)!.txPdoUsed}/${compiledSlaveMap.get(slave.id)!.moduleSpec.txPdoLimit}B`">
-                    <div
-                      class="mini-fill is-tx"
-                      :class="{ 'is-over': compiledSlaveMap.get(slave.id)!.txOverflow }"
-                      :style="{
-                        width: `${Math.min(100, (compiledSlaveMap.get(slave.id)!.txPdoUsed / compiledSlaveMap.get(slave.id)!.moduleSpec.txPdoLimit) * 100)}%`,
-                      }"
-                    />
-                  </div>
-                  <div class="mini-bar" :title="`RxPDO ${compiledSlaveMap.get(slave.id)!.rxPdoUsed}/${compiledSlaveMap.get(slave.id)!.moduleSpec.rxPdoLimit}B`">
-                    <div
-                      class="mini-fill is-rx"
-                      :class="{ 'is-over': compiledSlaveMap.get(slave.id)!.rxOverflow }"
-                      :style="{
-                        width: `${Math.min(100, (compiledSlaveMap.get(slave.id)!.rxPdoUsed / compiledSlaveMap.get(slave.id)!.moduleSpec.rxPdoLimit) * 100)}%`,
-                      }"
-                    />
-                  </div>
-                </div>
-
-                <!-- Hover Quick Actions -->
-                <div class="node-hover-actions" @click.stop>
-                  <button
-                    type="button"
-                    class="mini-act"
-                    title="添加任务"
-                    @click="openTaskPicker(slave.id)"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    class="mini-act"
-                    title="克隆从站"
-                    @click="cloneSlave(slave)"
-                  >
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                      <rect x="9" y="9" width="13" height="13" rx="2" />
-                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="mini-act is-del"
-                    title="删除从站"
-                    @click="removeSlave(slave.id)"
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-
-              <!-- Nested Tasks -->
-              <div class="tree-tasks">
-                <div
-                  v-for="(task, tIdx) in slave.tasks"
-                  :key="task.id"
-                  class="tree-task"
-                  :class="{
-                    'is-selected':
-                      selection.kind === 'task' &&
-                      selection.slaveId === slave.id &&
-                      selection.taskId === task.id,
-                  }"
-                  @click="selection = { kind: 'task', slaveId: slave.id, taskId: task.id }"
-                >
-                  <span
-                    class="task-tick"
-                    :style="{ backgroundColor: TASK_CATALOG[task.typeId].color }"
-                  />
-                  <span class="mono task-app">app_{{ tIdx + 1 }}</span>
-                  <span class="task-lbl">{{ TASK_CATALOG[task.typeId].shortLabel }}</span>
-                  <span class="mono task-sz">
-                    {{ getTaskPdoSizes(task).readLen }}/{{ getTaskPdoSizes(task).writeLen }}
-                  </span>
-                  <button
-                    type="button"
-                    class="task-del"
-                    title="删除任务"
-                    @click.stop="removeTask(slave, task.id)"
-                  >
-                    ×
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  class="tree-add-task"
-                  @click="openTaskPicker(slave.id)"
-                >
-                  + 添加任务
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="rail-empty">
-            暂无从站节点
-          </div>
-        </div>
-
-        <!-- Rail Footer -->
-        <div class="rail-footer">
-          <div class="popover-anchor rail-add-anchor">
+        <div class="header-actions">
+          <!-- Presets Popover -->
+          <div class="popover-anchor">
             <button
               type="button"
-              class="btn rail-add-btn"
-              @click.stop="addModuleMenuOpen = !addModuleMenuOpen; presetMenuOpen = false"
+              class="btn btn-sm"
+              @click.stop="presetMenuOpen = !presetMenuOpen"
             >
-              + 添加从站模块
+              预设模板 ▾
             </button>
-
-            <div v-if="addModuleMenuOpen" class="popover-menu add-mod-menu">
-              <div class="popover-caption">选择通用从站硬件</div>
-              <button
-                v-for="mod in MODULE_LIST"
-                :key="mod.code"
-                type="button"
-                class="mod-opt"
-                @click="addModule(mod.code)"
-              >
-                <div class="mod-opt-top">
-                  <span class="mod-opt-name">{{ mod.name }}</span>
-                  <span class="mono mod-opt-code">0x0{{ mod.code }}</span>
-                </div>
-                <div class="mod-opt-meta mono">
-                  Tx {{ mod.txPdoLimit }}B / Rx {{ mod.rxPdoLimit }}B · SW ≥ v{{ mod.minSwRev }}
-                </div>
-              </button>
-            </div>
-          </div>
-
-          <button
-            v-if="slaves.length > 0"
-            type="button"
-            class="btn btn-danger-ghost btn-icon"
-            title="清空所有从站"
-            @click="confirmClearOpen = true"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <polyline points="3 6 5 6 21 6" />
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-              <path d="M10 11v6M14 11v6" />
-            </svg>
-          </button>
-        </div>
-      </aside>
-
-      <!-- CENTER PANE: Precision Inspector -->
-      <main class="wb-center">
-        <!-- STATE A: Empty Bus Quick Start -->
-        <div v-if="slaves.length === 0 && selection.kind === 'master'" class="center-inner quickstart">
-          <div class="qs-header">
-            <h1 class="qs-title">配置 EtherCAT 总线拓扑</h1>
-            <p class="qs-sub">
-              选择硬件预设、添加空白通用从站模块，或直接拖入已有的 <code class="mono">config.yaml</code> 开始编辑。
-            </p>
-          </div>
-
-          <section class="qs-section">
-            <div class="section-label">硬件预设模板</div>
-            <div class="preset-grid">
+            <div v-if="presetMenuOpen" class="popover-menu">
+              <div class="popover-head">一键载入硬件预设</div>
               <button
                 v-for="p in presetSummaries"
                 :key="p.id"
                 type="button"
-                class="preset-card"
+                class="preset-item"
                 @click="applyPreset(p.id)"
               >
-                <div class="pc-head">
-                  <span class="pc-name">{{ p.name }}</span>
-                  <span class="chip mono">{{ p.slaveCount }}S · {{ p.taskCount }}T</span>
+                <div class="preset-top">
+                  <span class="preset-name">{{ p.name }}</span>
+                  <span class="mono preset-stat">{{ p.slaveCount }}S · {{ p.taskCount }}T</span>
                 </div>
-                <p class="pc-desc">{{ p.desc }}</p>
-                <div class="pc-foot mono">
-                  <span>{{ p.modules.join(' + ') }}</span>
-                  <span>Tx {{ p.txTotal }}B · Rx {{ p.rxTotal }}B</span>
-                </div>
+                <div class="preset-desc">{{ p.desc }}</div>
               </button>
             </div>
-          </section>
-
-          <section class="qs-section">
-            <div class="section-label">从空白从站开始</div>
-            <div class="module-grid">
-              <button
-                v-for="mod in MODULE_LIST"
-                :key="mod.code"
-                type="button"
-                class="module-card"
-                @click="addModule(mod.code)"
-              >
-                <div class="mc-top">
-                  <span class="mc-name">{{ mod.name }}</span>
-                  <span class="mono mc-code">0x0{{ mod.code }}</span>
-                </div>
-                <div class="mc-specs mono">
-                  <span>TxPDO {{ mod.txPdoLimit }} B</span>
-                  <span>RxPDO {{ mod.rxPdoLimit }} B</span>
-                  <span>SW ≥ v{{ mod.minSwRev }}</span>
-                </div>
-                <div v-if="mod.allowedTaskTypes" class="mc-note">单路 CAN1 · 仅支持 DJI Motor</div>
-              </button>
-            </div>
-          </section>
-
-          <section class="qs-section">
-            <div
-              class="qs-dropzone"
-              :class="{ 'is-dragging': quickDropActive }"
-              @dragover.prevent="quickDropActive = true"
-              @dragleave.prevent="quickDropActive = false"
-              @drop.prevent="handleQuickFileDrop"
-              @click="importDialogOpen = true"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="17 8 12 3 7 8" />
-                <line x1="12" y1="3" x2="12" y2="15" />
-              </svg>
-              <span>拖放已有 <code class="mono">config.yaml</code> 到此处，或点击导入粘贴</span>
-            </div>
-          </section>
-        </div>
-
-        <!-- STATE B: Master Settings & Bus Overview -->
-        <div v-else-if="selection.kind === 'master'" class="center-inner">
-          <div class="insp-head">
-            <div>
-              <div class="breadcrumb mono">Master</div>
-              <h2 class="insp-title">主站运行参数与总线概览</h2>
-            </div>
-            <span class="chip mono">{{ exportMode === 'rust-full' ? 'AIMEtherCAT-Rust' : 'EcatV2 纯净模式' }}</span>
           </div>
 
-          <section class="insp-card">
-            <div class="card-head-row">
-              <span class="section-label">传输与实时调度（Rust 完整模式输出）</span>
-            </div>
-            <div class="master-grid">
-              <div class="f-col">
-                <label class="f-lbl">网卡接口 <span class="mono f-key">interface</span></label>
-                <input v-model="settings.interfaceName" type="text" placeholder="enp2s0" class="field-input mono" />
+          <button type="button" class="btn btn-sm" @click="importDialogOpen = true">
+            导入 YAML
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="slaves.length === 0"
+            title="导出 config.yaml (Ctrl+S)"
+            @click="requestDownload"
+          >
+            导出 YAML
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-ghost btn-icon"
+            :title="theme === 'light' ? '切换深色模式' : '切换浅色模式'"
+            @click="toggleTheme"
+          >
+            <svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+            <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Top-Level 2-Tab Bar (modeled after reference) -->
+      <nav class="main-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="main-tab"
+          :class="{ 'is-active': activeTab === 'settings' }"
+          @click="activeTab = 'settings'"
+        >
+          <span>模块配置 (Module Settings)</span>
+          <span v-if="slaves.length > 0" class="tab-pill mono">{{ slaves.length }}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          class="main-tab"
+          :class="{ 'is-active': activeTab === 'generator' }"
+          @click="activeTab = 'generator'"
+        >
+          <span>配置生成 (Config Generator)</span>
+          <span v-if="slaves.length > 0 && errorCount > 0" class="chip chip-danger mono">
+            {{ errorCount }} 错误
+          </span>
+          <span v-else-if="slaves.length > 0 && warningCount > 0" class="chip chip-warn mono">
+            {{ warningCount }} 警告
+          </span>
+          <span v-else-if="slaves.length > 0" class="chip chip-ok">OK</span>
+        </button>
+      </nav>
+
+      <!-- TAB 1: MODULE SETTINGS -->
+      <main v-if="activeTab === 'settings'" class="tab-body">
+        <!-- Add Module Section -->
+        <div class="el-divider">
+          <span class="el-divider-label">添加模块 (Add Module)</span>
+        </div>
+
+        <div class="add-module-bar">
+          <button
+            v-for="mod in MODULE_LIST"
+            :key="mod.code"
+            type="button"
+            class="btn add-mod-btn"
+            @click="addModule(mod.code)"
+          >
+            <span>{{ mod.name }}</span>
+            <span class="mod-cap mono">
+              {{ mod.txPdoLimit }}/{{ mod.rxPdoLimit }}B
+            </span>
+          </button>
+        </div>
+
+        <!-- Module List Section -->
+        <div class="el-divider">
+          <span class="el-divider-label">
+            模块列表 (Module List · {{ slaves.length }} 从站 / {{ totalTasks }} 任务)
+          </span>
+        </div>
+
+        <!-- Empty State -->
+        <div v-if="slaves.length === 0" class="empty-module-box">
+          <p class="empty-msg">
+            点击上方按钮添加 EtherCAT 从站模块，或直接拖入 <code class="mono">config.yaml</code> 文件导入。
+          </p>
+          <div class="quick-presets">
+            <span class="qp-lbl">快速模板：</span>
+            <button
+              v-for="p in presetSummaries"
+              :key="p.id"
+              type="button"
+              class="btn btn-xs"
+              @click="applyPreset(p.id)"
+            >
+              {{ p.name.split(' (')[0] }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Expandable Module List Table -->
+        <div v-else class="mod-table-wrap">
+          <div class="mod-table-head">
+            <span class="col-exp" />
+            <span class="col-type">模块类型</span>
+            <span class="col-sn">序列号 (SN)</span>
+            <span class="col-topic">延迟话题 (Latency)</span>
+            <span class="col-pdo">PDO 状态</span>
+            <span class="col-ops">
+              操作
+              <button
+                type="button"
+                class="btn btn-danger-ghost btn-xs clear-all-btn"
+                title="清空全部模块"
+                @click="confirmClearOpen = true"
+              >
+                清空
+              </button>
+            </span>
+          </div>
+
+          <div
+            v-for="(slave, sIdx) in slaves"
+            :key="slave.id"
+            :id="`slave-row-${slave.id}`"
+            class="mod-row-group"
+          >
+            <!-- Module Summary Row -->
+            <div
+              class="mod-row"
+              :class="{ 'is-expanded': expandedSlaves[slave.id] }"
+            >
+              <button
+                type="button"
+                class="exp-btn"
+                :aria-expanded="Boolean(expandedSlaves[slave.id])"
+                title="展开/收起模块任务"
+                @click="expandedSlaves[slave.id] = !expandedSlaves[slave.id]"
+              >
+                <svg
+                  class="exp-chevron"
+                  :class="{ 'is-open': expandedSlaves[slave.id] }"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                >
+                  <polyline points="9 6 15 12 9 18" />
+                </svg>
+              </button>
+
+              <div class="col-type">
+                <select
+                  v-model.number="slave.moduleType"
+                  class="field-select mod-type-select"
+                  @change="onModuleTypeChange(slave, slave.moduleType)"
+                >
+                  <option v-for="m in MODULE_LIST" :key="m.code" :value="m.code">
+                    {{ m.name }}
+                  </option>
+                </select>
               </div>
 
-              <div class="f-col">
-                <label class="f-lbl">总线周期 <span class="mono f-key">cycle_us (µs)</span></label>
-                <div class="cycle-input-row">
-                  <input
-                    v-model.number="settings.cycleUs"
-                    type="number"
-                    min="250"
-                    max="10000"
-                    step="250"
-                    class="field-input mono"
-                  />
-                  <div class="cycle-presets">
+              <div class="col-sn">
+                <input
+                  v-model="slave.sn"
+                  type="text"
+                  placeholder="例如 12345"
+                  spellcheck="false"
+                  class="field-input mono"
+                  :class="{ 'is-invalid': isSnInvalid(slave) }"
+                />
+              </div>
+
+              <div class="col-topic">
+                <input
+                  v-model="slave.latencyPubTopic"
+                  type="text"
+                  :placeholder="`/ecat/sn${slave.sn.trim() || '0'}/latency`"
+                  spellcheck="false"
+                  class="field-input mono"
+                />
+              </div>
+
+              <div class="col-pdo">
+                <template v-if="compiledSlaveMap.get(slave.id)">
+                  <button
+                    type="button"
+                    class="pdo-pill mono"
+                    :class="{
+                      'is-err':
+                        compiledSlaveMap.get(slave.id)!.txOverflow ||
+                        compiledSlaveMap.get(slave.id)!.rxOverflow ||
+                        compiledSlaveMap.get(slave.id)!.diagnostics.some((d) => d.level === 'error'),
+                      'is-warn':
+                        !compiledSlaveMap.get(slave.id)!.diagnostics.some((d) => d.level === 'error') &&
+                        compiledSlaveMap.get(slave.id)!.diagnostics.some((d) => d.level === 'warning'),
+                      'is-ok': compiledSlaveMap.get(slave.id)!.diagnostics.length === 0,
+                    }"
+                    title="点击展开查看任务与 PDO 分布"
+                    @click="expandedSlaves[slave.id] = !expandedSlaves[slave.id]"
+                  >
+                    <span>Tx {{ compiledSlaveMap.get(slave.id)!.txPdoUsed }}/{{ compiledSlaveMap.get(slave.id)!.moduleSpec.txPdoLimit }}</span>
+                    <span class="pdo-sep">·</span>
+                    <span>Rx {{ compiledSlaveMap.get(slave.id)!.rxPdoUsed }}/{{ compiledSlaveMap.get(slave.id)!.moduleSpec.rxPdoLimit }}</span>
+                  </button>
+                </template>
+              </div>
+
+              <div class="col-ops">
+                <button
+                  v-if="slaves.length > 1"
+                  type="button"
+                  class="btn btn-ghost btn-icon-sm"
+                  :disabled="sIdx === 0"
+                  title="上移"
+                  @click="moveSlave(sIdx, -1)"
+                >
+                  ↑
+                </button>
+                <button
+                  v-if="slaves.length > 1"
+                  type="button"
+                  class="btn btn-ghost btn-icon-sm"
+                  :disabled="sIdx === slaves.length - 1"
+                  title="下移"
+                  @click="moveSlave(sIdx, 1)"
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs"
+                  title="复制该从站"
+                  @click="cloneSlave(slave)"
+                >
+                  复制
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger-outline btn-xs"
+                  @click="removeSlave(slave.id)"
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+
+            <!-- Expanded Module Panel -->
+            <div v-if="expandedSlaves[slave.id]" class="mod-expand-panel">
+              <!-- HPM6E80 Restriction Alert -->
+              <div v-if="MODULE_SPECS[slave.moduleType].firmwareNote" class="info-alert">
+                <span class="info-icon">i</span>
+                <span>{{ MODULE_SPECS[slave.moduleType].firmwareNote }}</span>
+              </div>
+
+              <!-- Quick Overflow Upgrade Hint -->
+              <div
+                v-if="
+                  slave.moduleType === 0x03 &&
+                  compiledSlaveMap.get(slave.id)?.txOverflow &&
+                  (compiledSlaveMap.get(slave.id)?.txPdoUsed ?? 0) <= 112
+                "
+                class="overflow-hint"
+              >
+                <span>
+                  当前 TxPDO 占用 {{ compiledSlaveMap.get(slave.id)!.txPdoUsed }} B，超过 H750 标准上限 (80 B)。
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-xs"
+                  @click="upgradeToLargePdo(slave)"
+                >
+                  一键切换至 Large PDO V. (112B)
+                </button>
+              </div>
+
+              <!-- Add Task Direct Bar (Reference signature UX!) -->
+              <div class="el-divider is-left inner-divider">
+                <span class="el-divider-label">添加任务 (Add Task)</span>
+              </div>
+
+              <div class="add-task-groups">
+                <div class="add-task-row">
+                  <span class="cat-badge is-sensor">RCs / Sensors</span>
+                  <div class="task-btn-list">
                     <button
-                      v-for="us in [250, 500, 1000, 2000]"
-                      :key="us"
+                      v-for="tid in SENSOR_TASK_IDS"
+                      :key="tid"
                       type="button"
-                      class="cycle-chip mono"
-                      :class="{ 'is-active': settings.cycleUs === us }"
-                      @click="settings.cycleUs = us"
+                      class="btn btn-sm task-add-btn"
+                      :disabled="!isTaskAllowed(slave.moduleType, tid)"
+                      :title="taskButtonTooltip(tid)"
+                      @click="addTaskToSlave(slave, tid)"
                     >
-                      {{ us >= 1000 ? `${us / 1000}ms` : `${us}µs` }}
+                      {{ TASK_CATALOG[tid].name }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="add-task-row">
+                  <span class="cat-badge is-actuator">Actuators</span>
+                  <div class="task-btn-list">
+                    <button
+                      v-for="tid in ACTUATOR_TASK_IDS"
+                      :key="tid"
+                      type="button"
+                      class="btn btn-sm task-add-btn"
+                      :disabled="!isTaskAllowed(slave.moduleType, tid)"
+                      :title="taskButtonTooltip(tid)"
+                      @click="addTaskToSlave(slave, tid)"
+                    >
+                      {{ TASK_CATALOG[tid].name }}
                     </button>
                   </div>
                 </div>
               </div>
 
-              <div class="f-col">
-                <label class="f-lbl">看门狗超时 <span class="mono f-key">watchdog_timeout_ms</span></label>
-                <input
-                  v-model.number="settings.watchdogTimeoutMs"
-                  type="number"
-                  min="5"
-                  max="1000"
-                  step="5"
-                  class="field-input mono"
+              <!-- Live Compact PDO Bar (only when tasks exist) -->
+              <div
+                v-if="slave.tasks.length > 0 && compiledSlaveMap.get(slave.id)"
+                class="inline-pdo-grid"
+              >
+                <PdoBar
+                  label="TxPDO"
+                  direction-hint="Slave → Master"
+                  :used="compiledSlaveMap.get(slave.id)!.txPdoUsed"
+                  :limit="compiledSlaveMap.get(slave.id)!.moduleSpec.txPdoLimit"
+                  :slices="compiledSlaveMap.get(slave.id)!.txSlices"
+                  compact
+                  @select-task="(tid) => focusTaskInSlave(slave.id, tid)"
+                />
+                <PdoBar
+                  label="RxPDO"
+                  direction-hint="Master → Slave"
+                  :used="compiledSlaveMap.get(slave.id)!.rxPdoUsed"
+                  :limit="compiledSlaveMap.get(slave.id)!.moduleSpec.rxPdoLimit"
+                  :slices="compiledSlaveMap.get(slave.id)!.rxSlices"
+                  compact
+                  @select-task="(tid) => focusTaskInSlave(slave.id, tid)"
                 />
               </div>
 
-              <div class="f-col">
-                <label class="f-lbl">
-                  <span>实时线程绑核 <span class="mono f-key">rt_cpu</span></span>
+              <!-- Module Task Detail Configuration Table -->
+              <div class="el-divider is-left inner-divider">
+                <span class="el-divider-label">
+                  任务详情配置 (Task Configuration · {{ slave.tasks.length }})
                   <button
+                    v-if="slave.tasks.length >= 2"
                     type="button"
-                    role="switch"
-                    :aria-checked="settings.rtCpu !== null"
-                    class="ui-switch"
-                    :class="{ 'is-on': settings.rtCpu !== null }"
-                    @click="toggleRtCpu"
-                  />
-                </label>
-                <input
-                  v-if="settings.rtCpu !== null"
-                  v-model.number="settings.rtCpu"
-                  type="number"
-                  min="0"
-                  max="64"
-                  class="field-input mono"
-                />
-                <div v-else class="disabled-field mono">不绑定 CPU 核心</div>
-              </div>
-            </div>
-          </section>
-
-          <section class="insp-card">
-            <div class="card-head-row">
-              <span class="section-label">从站链路表 ({{ slaves.length }})</span>
-              <button type="button" class="btn btn-xs" @click="addModule(0x03)">+ 添加 H750</button>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>SN</th>
-                    <th>模块类型</th>
-                    <th class="col-r">任务</th>
-                    <th class="col-r">TxPDO</th>
-                    <th class="col-r">RxPDO</th>
-                    <th class="col-r">SDO</th>
-                    <th class="col-r">状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="(cs, idx) in compiled.slaves"
-                    :key="cs.slaveId"
-                    class="is-clickable"
-                    @click="selection = { kind: 'slave', slaveId: cs.slaveId }"
+                    class="btn btn-ghost btn-xs"
+                    @click="toggleAllTasksForSlave(slave)"
                   >
-                    <td class="mono c-muted">{{ idx }}</td>
-                    <td class="mono c-strong">sn{{ cs.sn }}</td>
-                    <td>{{ cs.moduleSpec.name }}</td>
-                    <td class="mono col-r">{{ cs.taskCount }}</td>
-                    <td class="mono col-r" :class="{ 'c-err': cs.txOverflow }">
-                      {{ cs.txPdoUsed }}/{{ cs.moduleSpec.txPdoLimit }}B
-                    </td>
-                    <td class="mono col-r" :class="{ 'c-err': cs.rxOverflow }">
-                      {{ cs.rxPdoUsed }}/{{ cs.moduleSpec.rxPdoLimit }}B
-                    </td>
-                    <td class="mono col-r">{{ cs.sdoLen }}B</td>
-                    <td class="col-r">
-                      <span
-                        v-if="cs.diagnostics.some((d) => d.level === 'error')"
-                        class="chip chip-danger"
-                      >
-                        Error
-                      </span>
-                      <span
-                        v-else-if="cs.diagnostics.some((d) => d.level === 'warning')"
-                        class="chip chip-warn"
-                      >
-                        Warn
-                      </span>
-                      <span v-else class="chip chip-ok">OK</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <!-- STATE C: Slave Inspector -->
-        <div v-else-if="selection.kind === 'slave' && activeSlave && activeCompiledSlave" class="center-inner">
-          <div class="insp-head">
-            <div>
-              <div class="breadcrumb mono">
-                <button type="button" class="crumb-link" @click="selection = { kind: 'master' }">Master</button>
-                <span class="crumb-sep">/</span>
-                <span>Slave #{{ activeSlaveIndex }}</span>
-              </div>
-              <h2 class="insp-title mono">
-                sn{{ activeSlave.sn || '—' }}
-                <span class="title-sub">{{ activeCompiledSlave.moduleSpec.name }}</span>
-              </h2>
-            </div>
-
-            <div class="insp-actions">
-              <button
-                type="button"
-                class="btn btn-xs"
-                :disabled="activeSlaveIndex <= 0"
-                title="上移从站顺序"
-                @click="moveSlave(activeSlaveIndex, -1)"
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs"
-                :disabled="activeSlaveIndex >= slaves.length - 1"
-                title="下移从站顺序"
-                @click="moveSlave(activeSlaveIndex, 1)"
-              >
-                ↓
-              </button>
-              <button type="button" class="btn btn-xs" @click="cloneSlave(activeSlave)">克隆</button>
-              <button type="button" class="btn btn-danger-ghost btn-xs" @click="removeSlave(activeSlave.id)">
-                删除
-              </button>
-            </div>
-          </div>
-
-          <!-- Slave Identity Card -->
-          <section class="insp-card">
-            <div class="slave-meta-grid">
-              <div class="f-col">
-                <label class="f-lbl">硬件模块 <span class="mono f-key">module_type</span></label>
-                <select
-                  v-model.number="activeSlave.moduleType"
-                  class="field-select"
-                  @change="onModuleTypeChange(activeSlave, activeSlave.moduleType)"
-                >
-                  <option v-for="m in MODULE_LIST" :key="m.code" :value="m.code">
-                    {{ m.name }} ({{ m.txPdoLimit }}/{{ m.rxPdoLimit }}B)
-                  </option>
-                </select>
-              </div>
-
-              <div class="f-col">
-                <label class="f-lbl">序列号 <span class="mono f-key">0x1018:04 SN</span></label>
-                <input
-                  v-model="activeSlave.sn"
-                  type="text"
-                  placeholder="32-bit 十进制"
-                  spellcheck="false"
-                  class="field-input mono"
-                />
-              </div>
-
-              <div class="f-col">
-                <label class="f-lbl">RTT 延迟话题 <span class="mono f-key">latency_pub_topic</span></label>
-                <input
-                  v-model="activeSlave.latencyPubTopic"
-                  type="text"
-                  :placeholder="`/ecat/sn${activeSlave.sn || '0'}/latency`"
-                  spellcheck="false"
-                  class="field-input mono"
-                />
-              </div>
-            </div>
-
-            <div v-if="MODULE_SPECS[activeSlave.moduleType].firmwareNote" class="fw-banner">
-              {{ MODULE_SPECS[activeSlave.moduleType].firmwareNote }}
-            </div>
-          </section>
-
-          <!-- PDO Memory Layout -->
-          <section class="insp-card">
-            <div class="card-head-row">
-              <span class="section-label">PDO 内存映射（点击分段跳转到对应任务）</span>
-              <span class="mono card-stat">SDO {{ activeCompiledSlave.sdoLen }} B</span>
-            </div>
-            <div class="pdo-stack">
-              <PdoBar
-                label="TxPDO"
-                direction-hint="Slave → Master 遥测"
-                :used="activeCompiledSlave.txPdoUsed"
-                :limit="activeCompiledSlave.moduleSpec.txPdoLimit"
-                :slices="activeCompiledSlave.txSlices"
-                @select-task="(tid) => (selection = { kind: 'task', slaveId: activeSlave!.id, taskId: tid })"
-              />
-              <PdoBar
-                label="RxPDO"
-                direction-hint="Master → Slave 控制"
-                :used="activeCompiledSlave.rxPdoUsed"
-                :limit="activeCompiledSlave.moduleSpec.rxPdoLimit"
-                :slices="activeCompiledSlave.rxSlices"
-                @select-task="(tid) => (selection = { kind: 'task', slaveId: activeSlave!.id, taskId: tid })"
-              />
-            </div>
-          </section>
-
-          <!-- Slave Tasks Table -->
-          <section class="insp-card">
-            <div class="card-head-row">
-              <span class="section-label">任务列表 ({{ activeSlave.tasks.length }})</span>
-              <button type="button" class="btn btn-primary btn-xs" @click="openTaskPicker(activeSlave.id)">
-                + 添加任务
-              </button>
-            </div>
-
-            <div v-if="activeSlave.tasks.length === 0" class="empty-inline">
-              该从站尚未挂载任何任务，点击右上角「+ 添加任务」配置电机或传感器。
-            </div>
-
-            <div v-else class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Slot</th>
-                    <th>任务类型</th>
-                    <th>硬件配置摘要</th>
-                    <th class="col-r">TxPDO</th>
-                    <th class="col-r">RxPDO</th>
-                    <th class="col-r">SDO</th>
-                    <th class="col-r">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="(task, tIdx) in activeSlave.tasks"
-                    :key="task.id"
-                    class="is-clickable"
-                    @click="selection = { kind: 'task', slaveId: activeSlave.id, taskId: task.id }"
-                  >
-                    <td class="mono c-strong">
-                      <span class="row-dot" :style="{ backgroundColor: TASK_CATALOG[task.typeId].color }" />
-                      app_{{ tIdx + 1 }}
-                    </td>
-                    <td>
-                      <span class="c-strong">{{ TASK_CATALOG[task.typeId].name }}</span>
-                      <span class="mono c-faint code-gap">
-                        0x{{ task.typeId.toString(16).toUpperCase().padStart(2, '0') }}
-                      </span>
-                    </td>
-                    <td class="mono c-muted summary-cell">{{ describeTaskSummary(task) }}</td>
-                    <td class="mono col-r">
-                      <template v-if="activeCompiledSlave.tasks[tIdx]?.pdoReadLen">
-                        {{ activeCompiledSlave.tasks[tIdx].pdoReadLen }}B
-                      </template>
-                      <span v-else class="c-faint">—</span>
-                    </td>
-                    <td class="mono col-r">
-                      <template v-if="activeCompiledSlave.tasks[tIdx]?.pdoWriteLen">
-                        {{ activeCompiledSlave.tasks[tIdx].pdoWriteLen }}B
-                      </template>
-                      <span v-else class="c-faint">—</span>
-                    </td>
-                    <td class="mono col-r c-muted">{{ activeCompiledSlave.tasks[tIdx]?.sdoBytesLen ?? 0 }}B</td>
-                    <td class="col-r" @click.stop>
-                      <div class="row-actions">
-                        <button
-                          type="button"
-                          class="btn btn-ghost btn-xs"
-                          :disabled="tIdx === 0"
-                          title="上移"
-                          @click="moveTask(activeSlave, tIdx, -1)"
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-ghost btn-xs"
-                          :disabled="tIdx === activeSlave.tasks.length - 1"
-                          title="下移"
-                          @click="moveTask(activeSlave, tIdx, 1)"
-                        >
-                          ↓
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-danger-ghost btn-xs"
-                          title="删除"
-                          @click="removeTask(activeSlave, task.id)"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <!-- STATE D: Task Inspector -->
-        <div
-          v-else-if="selection.kind === 'task' && activeSlave && activeTask && activeCompiledTask"
-          class="center-inner"
-        >
-          <div class="insp-head">
-            <div>
-              <div class="breadcrumb mono">
-                <button type="button" class="crumb-link" @click="selection = { kind: 'master' }">Master</button>
-                <span class="crumb-sep">/</span>
-                <button
-                  type="button"
-                  class="crumb-link"
-                  @click="selection = { kind: 'slave', slaveId: activeSlave.id }"
-                >
-                  sn{{ activeSlave.sn || '—' }} ({{ moduleBadge(activeSlave.moduleType) }})
-                </button>
-                <span class="crumb-sep">/</span>
-                <span>app_{{ activeTaskIndex + 1 }}</span>
-              </div>
-              <h2 class="insp-title task-title-row">
-                <span
-                  class="title-swatch"
-                  :style="{ backgroundColor: TASK_CATALOG[activeTask.typeId].color }"
-                />
-                <span>{{ TASK_CATALOG[activeTask.typeId].name }}</span>
-                <span class="chip mono">
-                  0x{{ activeTask.typeId.toString(16).toUpperCase().padStart(2, '0') }}
+                    {{ slave.tasks.some((t) => expandedTasks[t.id]) ? '全部收起' : '全部展开' }}
+                  </button>
                 </span>
-              </h2>
-            </div>
+              </div>
 
-            <div class="insp-actions">
-              <button
-                type="button"
-                class="btn btn-xs"
-                :disabled="activeTaskIndex <= 0"
-                title="上一个任务"
-                @click="stepTask(-1)"
-              >
-                ← 上一个
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs"
-                :disabled="activeTaskIndex >= activeSlave.tasks.length - 1"
-                title="下一个任务"
-                @click="stepTask(1)"
-              >
-                下一个 →
-              </button>
-              <button
-                type="button"
-                class="btn btn-danger-ghost btn-xs"
-                @click="removeTask(activeSlave, activeTask.id)"
-              >
-                删除任务
-              </button>
+              <div v-if="slave.tasks.length === 0" class="task-empty">
+                暂无任务，点击上方传感器或执行器按钮直接添加。
+              </div>
+
+              <div v-else class="task-table-wrap">
+                <div class="task-table-head">
+                  <span class="t-col-exp" />
+                  <span class="t-col-slot">Slot</span>
+                  <span class="t-col-type">任务类型 (Task Type)</span>
+                  <span class="t-col-sum">配置摘要</span>
+                  <span class="t-col-pdo">Tx / Rx</span>
+                  <span class="t-col-ops">操作</span>
+                </div>
+
+                <div
+                  v-for="(task, tIdx) in slave.tasks"
+                  :key="task.id"
+                  :id="`task-row-${task.id}`"
+                  class="task-row-group"
+                >
+                  <div
+                    class="task-row"
+                    :class="{ 'is-expanded': expandedTasks[task.id] }"
+                    @click="expandedTasks[task.id] = !expandedTasks[task.id]"
+                  >
+                    <span class="t-col-exp">
+                      <svg
+                        class="exp-chevron"
+                        :class="{ 'is-open': expandedTasks[task.id] }"
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.2"
+                      >
+                        <polyline points="9 6 15 12 9 18" />
+                      </svg>
+                    </span>
+
+                    <span class="t-col-slot mono">app_{{ tIdx + 1 }}</span>
+
+                    <span class="t-col-type">
+                      <span
+                        class="task-dot"
+                        :style="{ backgroundColor: TASK_CATALOG[task.typeId].color }"
+                      />
+                      <span class="task-name">{{ TASK_CATALOG[task.typeId].name }}</span>
+                    </span>
+
+                    <span class="t-col-sum mono">{{ describeTaskSummary(task) }}</span>
+
+                    <span class="t-col-pdo mono">
+                      <span v-if="getTaskPdoSizes(task).readLen > 0" class="pdo-tx-txt">
+                        {{ getTaskPdoSizes(task).readLen }}B
+                      </span>
+                      <span v-else class="pdo-zero">—</span>
+                      <span class="pdo-slash">/</span>
+                      <span v-if="getTaskPdoSizes(task).writeLen > 0" class="pdo-rx-txt">
+                        {{ getTaskPdoSizes(task).writeLen }}B
+                      </span>
+                      <span v-else class="pdo-zero">—</span>
+                    </span>
+
+                    <span class="t-col-ops" @click.stop>
+                      <button
+                        v-if="slave.tasks.length > 1"
+                        type="button"
+                        class="btn btn-ghost btn-icon-sm"
+                        :disabled="tIdx === 0"
+                        title="上移"
+                        @click="moveTask(slave, tIdx, -1)"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        v-if="slave.tasks.length > 1"
+                        type="button"
+                        class="btn btn-ghost btn-icon-sm"
+                        :disabled="tIdx === slave.tasks.length - 1"
+                        title="下移"
+                        @click="moveTask(slave, tIdx, 1)"
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-danger-outline btn-xs"
+                        @click="removeTask(slave, task.id)"
+                      >
+                        删除
+                      </button>
+                    </span>
+                  </div>
+
+                  <!-- Expanded Inline Task Form -->
+                  <div v-if="expandedTasks[task.id]" class="task-expand-panel">
+                    <TaskForm
+                      :task="task"
+                      :slave-sn="slave.sn"
+                      :app-index="tIdx + 1"
+                      :module-type="slave.moduleType"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-
-          <!-- Byte Footprint Summary Bar -->
-          <div class="footprint-strip mono">
-            <div class="fp-item">
-              <span class="fp-lbl">TxPDO</span>
-              <span v-if="activeCompiledTask.pdoReadLen > 0" class="fp-val is-tx">
-                [{{ activeCompiledTask.pdoReadOffset }}..{{ activeCompiledTask.pdoReadOffset + activeCompiledTask.pdoReadLen }})
-                · {{ activeCompiledTask.pdoReadLen }} B
-              </span>
-              <span v-else class="fp-none">—</span>
-            </div>
-            <div class="fp-divider" />
-            <div class="fp-item">
-              <span class="fp-lbl">RxPDO</span>
-              <span v-if="activeCompiledTask.pdoWriteLen > 0" class="fp-val is-rx">
-                [{{ activeCompiledTask.pdoWriteOffset }}..{{ activeCompiledTask.pdoWriteOffset + activeCompiledTask.pdoWriteLen }})
-                · {{ activeCompiledTask.pdoWriteLen }} B
-              </span>
-              <span v-else class="fp-none">—</span>
-            </div>
-            <div class="fp-divider" />
-            <div class="fp-item">
-              <span class="fp-lbl">SDO</span>
-              <span class="fp-val">
-                [0x{{ activeCompiledTask.sdoOffset.toString(16).toUpperCase().padStart(2, '0') }}..+{{ activeCompiledTask.sdoBytesLen }}B)
-              </span>
-            </div>
-            <div class="fp-spacer" />
-            <button
-              type="button"
-              class="btn btn-ghost btn-xs"
-              @click="showRightPane = true; outputTab = 'sdo'"
-            >
-              定位 SDO 字节 →
-            </button>
-          </div>
-
-          <!-- Task Form Card -->
-          <section class="insp-card">
-            <TaskForm
-              :task="activeTask"
-              :slave-sn="activeSlave.sn"
-              :app-index="activeTaskIndex + 1"
-              :module-type="activeSlave.moduleType"
-            />
-          </section>
         </div>
       </main>
 
-      <!-- Resize Handle -->
-      <div
-        v-if="showRightPane"
-        class="resize-handle"
-        title="拖动调整右侧面板宽度"
-        @mousedown="startResize"
-      />
-
-      <!-- RIGHT PANE: Live YAML / SDO Hex / Diagnostics -->
-      <div
-        v-if="showRightPane"
-        class="wb-right"
-        :style="{ width: `${rightPaneWidth}px` }"
-      >
-        <OutputInspector
+      <!-- TAB 2: CONFIG GENERATOR -->
+      <main v-else class="tab-body">
+        <ConfigGenerator
           :compiled="compiled"
+          :settings="settings"
           :export-mode="exportMode"
-          :active-tab="outputTab"
-          :selected-slave-id="selectedSlaveId"
-          :selected-task-id="selectedTaskId"
           @update:export-mode="(m) => (exportMode = m)"
-          @update:active-tab="(t) => (outputTab = t)"
           @jump-to="jumpToNode"
-          @download="quickDownload"
+          @download="requestDownload"
         />
+      </main>
+
+      <!-- Minimal Footer -->
+      <footer class="page-footer">
+        <span>AIMEtherCAT-Rust TaskEditor</span>
+        <span>·</span>
+        <span>支持拖放 <code class="mono">config.yaml</code> 导入 · 自动本地保存 · <code class="mono">Ctrl+S</code> 快捷导出</span>
+      </footer>
+    </div>
+
+    <!-- Global Drag Overlay -->
+    <div v-if="dragOverlayVisible" class="drag-overlay">
+      <div class="drag-box">
+        <span class="drag-title">松开鼠标导入 config.yaml</span>
+        <span class="drag-sub">自动解析所有从站与任务配置</span>
       </div>
     </div>
 
-    <!-- Modals & Toasts -->
+    <!-- Import Dialog -->
     <ImportYamlDialog
       :open="importDialogOpen"
       @close="importDialogOpen = false"
       @imported="handleImported"
     />
 
-    <TaskPickerModal
-      v-if="taskPickerSlave"
-      :open="Boolean(taskPickerSlave)"
-      :module-type="taskPickerSlave.moduleType"
-      :slave-sn="taskPickerSlave.sn"
-      @close="taskPickerSlaveId = null"
-      @pick="(tid) => addTaskToSlave(taskPickerSlave!, tid)"
-    />
-
+    <!-- Confirm Clear Dialog -->
     <Teleport to="body">
       <div v-if="confirmClearOpen" class="modal-backdrop" @click.self="confirmClearOpen = false">
         <div class="modal-window confirm-window">
           <div class="modal-header">
-            <h3 class="modal-title">清空当前拓扑？</h3>
+            <h3 class="modal-title">清空全部模块配置？</h3>
           </div>
           <div class="modal-body">
             <p class="confirm-text">
-              将移除全部 {{ slaves.length }} 个从站与 {{ totalTasks }} 个任务配置，此操作不可撤销。
+              将移除当前全部 {{ slaves.length }} 个从站与 {{ totalTasks }} 个任务配置，此操作不可撤销。
             </p>
           </div>
           <div class="modal-footer">
-            <button type="button" class="btn" @click="confirmClearOpen = false">取消</button>
-            <button type="button" class="btn btn-danger-solid" @click="confirmClearAll">确认清空</button>
+            <button type="button" class="btn btn-sm" @click="confirmClearOpen = false">取消</button>
+            <button type="button" class="btn btn-danger-fill btn-sm" @click="confirmClearAll">
+              确认清空
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Confirm Export With Errors Dialog -->
+    <Teleport to="body">
+      <div
+        v-if="confirmExportErrOpen"
+        class="modal-backdrop"
+        @click.self="confirmExportErrOpen = false"
+      >
+        <div class="modal-window confirm-window">
+          <div class="modal-header">
+            <h3 class="modal-title">当前配置存在 {{ errorCount }} 处校验错误</h3>
+          </div>
+          <div class="modal-body">
+            <p class="confirm-text">
+              检测到 PDO 溢出、SN 冲突或模块限制错误。建议先查看诊断并修复后再导出，以免主站启动校验失败。
+            </p>
+          </div>
+          <div class="modal-footer">
+            <button
+              type="button"
+              class="btn btn-sm"
+              @click="confirmExportErrOpen = false; activeTab = 'generator'"
+            >
+              查看错误详情
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              @click="confirmExportErrOpen = false; doDownloadFile()"
+            >
+              仍然导出
+            </button>
           </div>
         </div>
       </div>
@@ -1362,154 +1057,50 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.wb-shell {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--bg-canvas);
+.page-shell {
+  min-height: 100vh;
+  background: var(--bg-page);
+  color: var(--ink-primary);
 }
 
-.wb-shell.is-resizing {
-  user-select: none;
-  cursor: col-resize;
+.page-container {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 26px 24px 64px;
 }
 
-/* ==========================================================================
-   Top Command Bar
-   ========================================================================== */
-
-.wb-topbar {
-  height: var(--topbar-h);
-  flex-shrink: 0;
+/* Header */
+.page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 12px;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border-subtle);
-  z-index: 30;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
 }
 
-.topbar-left,
-.topbar-right {
+.title-block {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+}
+
+.header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.mark-bg {
-  color: #11141a;
-}
-
-[data-theme='dark'] .mark-bg {
-  color: #1e2636;
-}
-
-.brand-name {
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--ink-primary);
-}
-
-.brand-sep {
-  color: var(--ink-faint);
-  font-size: 13px;
-}
-
-.brand-app {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-}
-
-.topbar-divider {
-  width: 1px;
-  height: 16px;
-  background: var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.telemetry-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
-  color: var(--ink-secondary);
-  font-size: 11px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.telemetry-pill:hover {
-  border-color: var(--border-strong);
-  color: var(--ink-primary);
-}
-
-.t-sep {
-  color: var(--ink-faint);
-}
-
-.health-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius-xs);
-  border: 1px solid transparent;
-  font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.health-btn.is-ok {
-  color: var(--ok);
-  background: var(--ok-soft);
-  border-color: var(--ok-border);
-}
-
-.health-btn.is-warn {
-  color: var(--warn);
-  background: var(--warn-soft);
-  border-color: var(--warn-border);
-}
-
-.health-btn.is-err {
-  color: var(--danger);
-  background: var(--danger-soft);
-  border-color: var(--danger-border);
-}
-
-.health-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.btn-icon.is-toggled {
-  background: var(--bg-active);
-  color: var(--accent);
-}
-
-/* Popovers */
+/* Preset Popover */
 .popover-anchor {
   position: relative;
 }
@@ -1519,1093 +1110,695 @@ onBeforeUnmount(() => {
   top: calc(100% + 6px);
   right: 0;
   z-index: 60;
-  min-width: 310px;
+  width: 310px;
   padding: 6px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-default);
   background: var(--bg-panel);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 
-.popover-caption {
-  padding: 4px 8px 5px;
-  font-size: 10.5px;
+.popover-head {
+  padding: 4px 8px 6px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--ink-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 3px;
 }
 
-.preset-opt,
-.mod-opt {
+.preset-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 7px 8px;
+  gap: 3px;
+  padding: 7px 9px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
   cursor: pointer;
-  width: 100%;
+  color: var(--ink-primary);
 }
 
-.preset-opt:hover,
-.mod-opt:hover {
+.preset-item:hover {
   background: var(--bg-hover);
 }
 
-.preset-opt-top,
-.mod-opt-top {
+.preset-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.preset-opt-name,
-.mod-opt-name {
-  font-size: 12px;
+.preset-name {
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--ink-primary);
 }
 
-.preset-opt-stat,
-.mod-opt-code {
+.preset-stat {
   font-size: 11px;
   color: var(--ink-muted);
-}
-
-.preset-opt-desc,
-.mod-opt-meta {
-  font-size: 11px;
-  color: var(--ink-muted);
-  line-height: 1.35;
-}
-
-/* ==========================================================================
-   3-Pane Layout
-   ========================================================================== */
-
-.wb-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  overflow: hidden;
-}
-
-/* Left Topology Rail */
-.wb-rail {
-  width: 268px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-panel);
-  border-right: 1px solid var(--border-subtle);
-  min-height: 0;
-}
-
-.rail-header {
-  height: 38px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
-.rail-count {
-  font-size: 11px;
+.preset-desc {
+  font-size: 11.5px;
   color: var(--ink-muted);
+  line-height: 1.4;
 }
 
-.rail-tree {
-  flex: 1;
-  overflow-y: auto;
-  padding: 10px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+/* Main 2-Tab Navigation */
+.main-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 2px solid var(--border-subtle);
+  margin-bottom: 16px;
 }
 
-.tree-master {
-  display: flex;
+.main-tab {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 7px 9px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
-  text-align: left;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
+  transition: color 0.14s ease;
 }
 
-.tree-master:hover {
-  border-color: var(--border-strong);
+.main-tab:hover {
+  color: var(--accent);
 }
 
-.tree-master.is-selected {
-  border-color: var(--accent);
+.main-tab.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.main-tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  background: var(--accent);
+}
+
+.tab-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 99px;
   background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
-.node-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-xs);
+.tab-body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Add Module Bar */
+.add-module-bar {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-family: var(--font-mono);
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.add-mod-btn {
+  height: 36px;
+  padding: 0 15px;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mod-cap {
+  font-size: 11px;
+  color: var(--ink-muted);
+  padding: 2px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-header);
+}
+
+/* Empty State */
+.empty-module-box {
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 32px 20px;
+  text-align: center;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.empty-msg {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
+.quick-presets {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qp-lbl {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* Module Table */
+.mod-table-wrap {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.mod-table-head,
+.mod-row {
+  display: grid;
+  grid-template-columns: 28px minmax(140px, 1.25fr) minmax(88px, 0.72fr) minmax(120px, 1.05fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.mod-table-head {
+  height: 40px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.clear-all-btn {
+  margin-left: auto;
+}
+
+.mod-row-group {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mod-row-group:last-child {
+  border-bottom: none;
+}
+
+.mod-row {
+  min-height: 52px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  background: var(--bg-panel);
+  transition: background-color 0.12s ease;
+}
+
+.mod-row:hover {
+  background: var(--bg-subtle);
+}
+
+.mod-row.is-expanded {
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.exp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.exp-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+
+.exp-chevron {
+  transition: transform 0.16s ease;
+}
+
+.exp-chevron.is-open {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.mod-type-select {
+  font-size: 12.5px;
+}
+
+.col-ops {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* Inline PDO Pill */
+.pdo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pdo-pill.is-ok {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+  color: var(--sensor-text);
+}
+
+.pdo-pill.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--actuator-text);
+}
+
+.pdo-pill.is-err {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pdo-sep {
+  opacity: 0.55;
+}
+
+/* Expanded Module Drawer */
+.mod-expand-panel {
+  padding: 14px 20px 18px 28px;
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inner-divider {
+  margin: 8px 0 6px;
+}
+
+.inner-divider:first-child {
+  margin-top: 0;
+}
+
+.info-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-header);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+}
+
+.info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  color: #ffffff;
   font-size: 11px;
   font-weight: 700;
   flex-shrink: 0;
 }
 
-.master-icon {
-  background: var(--ink-primary);
-  color: var(--bg-panel);
-}
-
-.tree-master-info {
-  min-width: 0;
-}
-
-.tree-master-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.tree-master-sub {
-  font-size: 10.5px;
-  color: var(--ink-muted);
-}
-
-/* Daisy-chain tree connector */
-.daisy-chain {
-  position: relative;
-  margin-left: 11px;
-  padding-left: 11px;
-  border-left: 1px solid var(--border-default);
+.overflow-hint {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.chain-branch {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.chain-branch::before {
-  content: '';
-  position: absolute;
-  left: -11px;
-  top: 14px;
-  width: 11px;
-  height: 1px;
-  background: var(--border-default);
-}
-
-.tree-slave {
-  position: relative;
-  padding: 7px 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-
-.tree-slave:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-}
-
-.tree-slave.is-selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.tree-slave.has-err {
-  border-color: var(--danger-border);
-}
-
-.slave-node-top {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.slave-idx {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--ink-muted);
-}
-
-.slave-sn {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.slave-mod {
-  margin-left: auto;
-  font-size: 10px;
-  padding: 1px 4px;
-  border-radius: 2px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-subtle);
-  color: var(--ink-secondary);
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.status-dot.is-err {
-  background: var(--danger);
-}
-
-.status-dot.is-warn {
-  background: var(--warn);
-}
-
-.mini-pdo {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-}
-
-.mini-bar {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--border-subtle);
-  overflow: hidden;
-}
-
-.mini-fill {
-  height: 100%;
-  border-radius: 2px;
-}
-
-.mini-fill.is-tx {
-  background: var(--tx-color);
-}
-
-.mini-fill.is-rx {
-  background: var(--rx-color);
-}
-
-.mini-fill.is-over {
-  background: var(--danger);
-}
-
-.node-hover-actions {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  display: none;
-  align-items: center;
-  gap: 2px;
-  padding: 1px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-}
-
-.tree-slave:hover .node-hover-actions {
-  display: inline-flex;
-}
-
-.mini-act {
-  width: 19px;
-  height: 19px;
-  border: none;
-  border-radius: 2px;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: 12px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.mini-act:hover {
-  background: var(--bg-hover);
-  color: var(--ink-primary);
-}
-
-.mini-act.is-del:hover {
+  border: 1px solid var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-/* Nested tasks */
-.tree-tasks {
-  margin-left: 10px;
-  padding-left: 8px;
-  border-left: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.tree-task {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 27px;
-  padding: 0 6px;
-  border-radius: var(--radius-xs);
-  cursor: pointer;
-  color: var(--ink-secondary);
-  font-size: 11.5px;
-  transition: background-color 0.1s ease, color 0.1s ease;
-}
-
-.tree-task:hover {
-  background: var(--bg-hover);
-  color: var(--ink-primary);
-}
-
-.tree-task.is-selected {
-  background: var(--accent-soft);
-  color: var(--ink-primary);
-  font-weight: 500;
-}
-
-.task-tick {
-  width: 3px;
-  height: 11px;
-  border-radius: 1px;
-  flex-shrink: 0;
-}
-
-.task-app {
-  font-size: 10.5px;
-  color: var(--ink-muted);
-  flex-shrink: 0;
-}
-
-.task-lbl {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-sz {
-  font-size: 10px;
-  color: var(--ink-faint);
-}
-
-.task-del {
-  display: none;
-  width: 16px;
-  height: 16px;
-  border: none;
-  border-radius: 2px;
-  background: transparent;
-  color: var(--ink-muted);
-  cursor: pointer;
-  font-size: 12px;
-  line-height: 1;
-  padding: 0;
-}
-
-.tree-task:hover .task-sz {
-  display: none;
-}
-
-.tree-task:hover .task-del {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.task-del:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.tree-add-task {
-  height: 24px;
-  padding: 0 7px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--ink-muted);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.tree-add-task:hover {
-  background: var(--bg-hover);
-  color: var(--accent);
-}
-
-.rail-empty {
-  padding: 18px 10px;
-  text-align: center;
-  font-size: 11.5px;
-  color: var(--ink-faint);
-}
-
-.rail-footer {
-  padding: 8px;
-  border-top: 1px solid var(--border-subtle);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.rail-add-anchor {
-  flex: 1;
-}
-
-.rail-add-btn {
-  width: 100%;
-}
-
-.add-mod-menu {
-  top: auto;
-  bottom: calc(100% + 6px);
-  left: 0;
-  right: auto;
-  min-width: 280px;
-}
-
-/* ==========================================================================
-   Center Inspector Pane
-   ========================================================================== */
-
-.wb-center {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-  background: var(--bg-canvas);
-}
-
-.center-inner {
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 20px 24px 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-/* Quickstart Empty State */
-.quickstart {
-  padding-top: 28px;
-  gap: 22px;
-}
-
-.qs-header {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.qs-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--ink-primary);
-}
-
-.qs-sub {
-  margin: 0;
   font-size: 12.5px;
-  color: var(--ink-muted);
 }
 
-.qs-section {
+/* Add Task Direct Button Rows (fixes squished tag bug with flex-shrink: 0!) */
+.add-task-groups {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-}
-
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-  gap: 10px;
-}
-
-.preset-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 13px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-
-.preset-card:hover {
-  border-color: var(--accent);
-  background: var(--bg-hover);
-}
-
-.pc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
 
-.pc-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.pc-desc {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-secondary);
-  line-height: 1.45;
-}
-
-.pc-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 7px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 11px;
-  color: var(--ink-muted);
-}
-
-.module-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
-}
-
-.module-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 12px 13px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-
-.module-card:hover {
-  border-color: var(--accent);
-  background: var(--bg-hover);
-}
-
-.mc-top {
+.add-task-row {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 10px;
 }
 
-.mc-name {
-  font-size: 12.5px;
+.cat-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 104px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
   font-weight: 600;
-  color: var(--ink-primary);
-  line-height: 1.3;
-}
-
-.mc-code {
-  font-size: 11px;
-  color: var(--ink-muted);
+  color: #ffffff;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
-.mc-specs {
+.cat-badge.is-sensor {
+  background: var(--sensor-bg);
+}
+
+.cat-badge.is-actuator {
+  background: var(--actuator-bg);
+}
+
+.task-btn-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 11px;
-  color: var(--ink-secondary);
-}
-
-.mc-note {
-  font-size: 11px;
-  color: var(--warn);
-}
-
-.qs-dropzone {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 16px;
-  border-radius: var(--radius-md);
-  border: 1px dashed var(--border-strong);
-  background: var(--bg-panel);
-  color: var(--ink-secondary);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
-}
-
-.qs-dropzone:hover,
-.qs-dropzone.is-dragging {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-/* Inspector Headers & Cards */
-.insp-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--ink-muted);
-  margin-bottom: 3px;
-}
-
-.crumb-link {
-  border: none;
-  padding: 0;
-  background: transparent;
-  color: var(--ink-muted);
-  font-family: inherit;
-  font-size: inherit;
-  cursor: pointer;
-}
-
-.crumb-link:hover {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.crumb-sep {
-  color: var(--ink-faint);
-}
-
-.insp-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--ink-primary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.title-sub {
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--ink-muted);
-}
-
-.title-swatch {
-  width: 4px;
-  height: 16px;
-  border-radius: 1px;
-}
-
-.insp-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.insp-card {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 15px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.card-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.card-stat {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-}
-
-/* Forms inside Master/Slave cards */
-.master-grid,
-.slave-meta-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px 16px;
-}
-
-.f-col {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.f-lbl {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-}
-
-.f-key {
-  font-size: 10.5px;
-  font-weight: 400;
-  color: var(--ink-muted);
-}
-
-.cycle-input-row {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.cycle-presets {
-  display: flex;
-  gap: 4px;
-}
-
-.cycle-chip {
+  gap: 7px;
   flex: 1;
-  height: 22px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-xs);
-  background: var(--bg-subtle);
-  color: var(--ink-muted);
-  font-size: 10.5px;
-  cursor: pointer;
+  min-width: 0;
 }
 
-.cycle-chip:hover {
-  border-color: var(--border-strong);
-  color: var(--ink-primary);
+.task-add-btn {
+  font-size: 12.5px;
 }
 
-.cycle-chip.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.disabled-field {
-  height: 30px;
-  padding: 0 9px;
-  border: 1px dashed var(--border-default);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  color: var(--ink-muted);
-  font-size: 11.5px;
-  display: flex;
-  align-items: center;
-}
-
-.fw-banner {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--warn-border);
-  background: var(--warn-soft);
-  color: var(--warn);
-  font-size: 12px;
-}
-
-.pdo-stack {
-  display: flex;
-  flex-direction: column;
+/* Compact Inline PDO Grid */
+.inline-pdo-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 14px;
+  padding: 10px 12px;
+  margin-top: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
 }
 
-/* Data Tables */
-.table-wrap {
-  overflow-x: auto;
-  margin: 0 -16px -15px;
-  border-top: 1px solid var(--border-subtle);
+/* Nested Task Table */
+.task-empty {
+  padding: 18px 14px;
+  text-align: center;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--ink-muted);
+  font-size: 12.5px;
 }
 
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
+.task-table-wrap {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.task-table-head,
+.task-row {
+  display: grid;
+  grid-template-columns: 28px 62px minmax(145px, 1fr) minmax(160px, 1.4fr) 86px 104px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.task-table-head {
+  height: 34px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-subtle);
   font-size: 12px;
-}
-
-.data-table th {
-  text-align: left;
-  padding: 8px 12px;
-  font-size: 11px;
   font-weight: 600;
   color: var(--ink-muted);
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-  white-space: nowrap;
 }
 
-.data-table td {
-  padding: 8px 12px;
+.task-row-group {
   border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
 }
 
-.data-table tr:last-child td {
+.task-row-group:last-child {
   border-bottom: none;
 }
 
-.data-table tbody tr.is-clickable {
+.task-row {
+  min-height: 42px;
+  padding-top: 6px;
+  padding-bottom: 6px;
   cursor: pointer;
+  background: var(--bg-panel);
+  transition: background-color 0.1s ease;
 }
 
-.data-table tbody tr.is-clickable:hover {
+.task-row:hover {
   background: var(--bg-hover);
 }
 
-.col-r {
-  text-align: right;
+.task-row.is-expanded {
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.c-strong {
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.c-muted {
-  color: var(--ink-secondary);
-}
-
-.c-faint {
-  color: var(--ink-faint);
-}
-
-.c-err {
-  color: var(--danger);
-  font-weight: 600;
-}
-
-.row-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 1px;
-  margin-right: 6px;
-  vertical-align: middle;
-}
-
-.code-gap {
-  margin-left: 5px;
-  font-size: 11px;
-}
-
-.summary-cell {
-  font-size: 11.5px;
-}
-
-.row-actions {
+.t-col-exp {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
+  color: var(--ink-muted);
 }
 
-.empty-inline {
-  padding: 20px;
-  text-align: center;
+.t-col-slot {
   font-size: 12px;
   color: var(--ink-muted);
-  border: 1px dashed var(--border-default);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
 }
 
-/* Task Footprint Bar */
-.footprint-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
-  font-size: 11.5px;
-}
-
-.fp-item {
+.t-col-type {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  min-width: 0;
 }
 
-.fp-lbl {
-  color: var(--ink-muted);
-  font-size: 11px;
+.task-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
 }
 
-.fp-val {
+.task-name {
+  font-size: 13px;
+  font-weight: 600;
   color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-col-sum {
+  font-size: 12px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t-col-pdo {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.pdo-tx-txt {
+  color: var(--tx-color);
   font-weight: 500;
 }
 
-.fp-val.is-tx {
-  color: var(--tx-color);
-}
-
-.fp-val.is-rx {
+.pdo-rx-txt {
   color: var(--rx-color);
+  font-weight: 500;
 }
 
-.fp-none {
+.pdo-slash,
+.pdo-zero {
+  color: var(--ink-faint);
+  margin: 0 2px;
+}
+
+.t-col-ops {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.task-expand-panel {
+  padding: 12px 16px 14px;
+  background: var(--bg-panel);
+}
+
+/* Footer */
+.page-footer {
+  margin-top: 36px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
   color: var(--ink-faint);
 }
 
-.fp-divider {
-  width: 1px;
-  height: 14px;
-  background: var(--border-subtle);
+/* Global Drag Overlay */
+.drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: var(--bg-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
 
-.fp-spacer {
-  flex: 1;
+.drag-box {
+  padding: 28px 44px;
+  border-radius: var(--radius-lg);
+  border: 2px dashed var(--accent);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.22);
 }
 
-/* Right Pane & Resize Handle */
-.resize-handle {
-  width: 4px;
-  flex-shrink: 0;
-  background: var(--border-subtle);
-  cursor: col-resize;
-  transition: background-color 0.12s ease;
+.drag-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent);
 }
 
-.resize-handle:hover {
-  background: var(--accent);
+.drag-sub {
+  font-size: 12.5px;
+  color: var(--ink-muted);
 }
 
-.wb-right {
-  flex-shrink: 0;
-  min-width: 300px;
-  max-width: 680px;
-  min-height: 0;
-}
-
-/* Confirm modal */
+/* Confirm Modals */
 .confirm-window {
-  max-width: 400px;
+  max-width: 430px;
 }
 
 .confirm-text {
   margin: 0;
   font-size: 13px;
   color: var(--ink-secondary);
-  line-height: 1.55;
+  line-height: 1.6;
 }
 
-.btn-danger-solid {
+.btn-danger-fill {
   background: var(--danger);
   border-color: var(--danger);
   color: #ffffff;
 }
 
-.btn-danger-solid:hover {
-  filter: brightness(0.92);
+.btn-danger-fill:hover:not(:disabled) {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+  color: #ffffff;
 }
 
-/* Responsive fallback for narrow screens */
-@media (max-width: 1024px) {
-  .wb-rail {
-    width: 224px;
-  }
-
-  .wb-right {
-    position: fixed;
-    top: var(--topbar-h);
-    right: 0;
-    bottom: 0;
-    width: min(440px, 92vw) !important;
-    z-index: 50;
-    border-left: 1px solid var(--border-default);
-    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.18);
-  }
-
-  .resize-handle {
+/* Responsive */
+@media (max-width: 860px) {
+  .mod-table-head {
     display: none;
   }
 
-  .telemetry-pill {
+  .mod-row {
+    grid-template-columns: 32px 1fr 1fr;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .col-topic,
+  .col-pdo,
+  .col-ops {
+    grid-column: 2 / -1;
+  }
+
+  .col-ops {
+    justify-content: flex-start;
+  }
+
+  .inline-pdo-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .task-table-head {
     display: none;
+  }
+
+  .task-row {
+    grid-template-columns: 24px 54px 1fr auto;
+  }
+
+  .t-col-sum,
+  .t-col-pdo {
+    grid-column: 2 / -1;
   }
 }
 
-@media (max-width: 720px) {
-  .wb-body {
+@media (max-width: 600px) {
+  .page-container {
+    padding: 16px 14px 48px;
+  }
+
+  .add-task-row {
     flex-direction: column;
-    overflow-y: auto;
+    gap: 6px;
   }
 
-  .wb-shell {
-    height: auto;
-    min-height: 100vh;
-    overflow: auto;
-  }
-
-  .wb-rail {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
-    max-height: 260px;
-  }
-
-  .center-inner {
-    padding: 14px 14px 32px;
+  .mod-expand-panel {
+    padding: 12px;
   }
 }
 </style>

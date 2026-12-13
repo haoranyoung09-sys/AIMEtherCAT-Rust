@@ -17,15 +17,19 @@
   - 支持切换 `Rust 完整模式` 与 `官方 EcatV2 纯净模式` 导出（快捷键 `Ctrl+S`）。
 - **浅色 / 深色工程主题切换** + 浏览器 `localStorage` 自动保存。
 
-## 本地开发与构建
+## 本地开发与生产运行
 
 ```bash
 cd apps/task-editor
 npm install
-npm run dev      # 启动本地开发服务器 (http://localhost:5173)
-npm test         # 运行协议编译与 YAML 双向测试
-npm run build    # 类型检查并构建生产静态文件到 dist/
+npm test              # 运行协议编译与 YAML 双向测试
+npm run build         # 类型检查并构建生产静态文件到 dist/
+npm start             # 编译并以生产模式启动静态服务 (仅监听 http://127.0.0.1:4173)
+npm run restart:prod  # 测试 + 重新编译并重启本地 127.0.0.1 生产服务
+npm run dev           # 仅限本机开发调试 (仅监听 http://127.0.0.1:5173，严禁对外或穿透暴露)
 ```
+
+> **安全说明**：公网部署或内网穿透（如 `frpc` / `cloudflared` / `ngrok` / Nginx 反代）**只能**转发已编译的生产服务（`127.0.0.1:4173`）或直接托管 `dist/` 静态文件，严禁将 `npm run dev`（Vite 开发服务器）或 `0.0.0.0` 监听地址暴露在公网或穿透端口上。
 
 ## 部署到 GitHub Pages
 

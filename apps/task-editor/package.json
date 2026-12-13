@@ -4,9 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "vue-tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "serve:prod": "node scripts/serve-prod.mjs",
+    "start": "npm run build && node scripts/serve-prod.mjs",
+    "restart:prod": "node scripts/restart-prod.mjs",
     "test": "vitest run"
   },
   "dependencies": {

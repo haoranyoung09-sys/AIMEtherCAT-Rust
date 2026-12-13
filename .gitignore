@@ -23,3 +23,19 @@ examples/**/build/
 # Web TaskEditor build artifacts
 apps/task-editor/node_modules/
 apps/task-editor/dist/
+
+# Environment variables, secrets & private keys (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local runtime PIDs, logs & tunnel credentials
+.run/
+frpc.toml
+frpc.ini
+ngrok.yml
+cloudflared*.json
