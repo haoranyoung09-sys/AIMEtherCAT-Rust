@@ -147,6 +147,48 @@ impl DjiMotorTaskConfig {
         }
         Ok(())
     }
+
+    /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid DJI connection_lost_write_action"))?;
+        let control_period = r.read_u16()?;
+        let can_packet_id = r.read_u32()?;
+        let mut motors = [DjiMotorSlotConfig::default(); 4];
+        for m in &mut motors {
+            m.can_id = r.read_u32()?;
+        }
+        let can_inst = r.read_u8()?;
+
+        for m in &mut motors {
+            if !m.is_enabled() {
+                continue;
+            }
+            let ctrl_raw = r.read_u8()?;
+            let ctrl = DjiControlType::from_u8(ctrl_raw)
+                .ok_or(PdoError::InvalidParameter("invalid DJI control_type"))?;
+            m.control_type = ctrl;
+            match ctrl {
+                DjiControlType::Current => {}
+                DjiControlType::Speed => {
+                    m.speed_pid = Some(PidParams::decode(r)?);
+                }
+                DjiControlType::SingleRoundPosition => {
+                    m.speed_pid = Some(PidParams::decode(r)?);
+                    m.angle_pid = Some(PidParams::decode(r)?);
+                }
+            }
+        }
+
+        Ok(Self {
+            connection_lost_write_action,
+            control_period,
+            can_packet_id,
+            can_inst,
+            motors,
+        })
+    }
 }
 
 /// Compute the DJI motor CAN report ID from group control ID and 1-based motor ID,

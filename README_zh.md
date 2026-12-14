@@ -27,6 +27,9 @@
 | [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 主站层** | `DeviceRegistry`、`AimUniversalModule` 握手与热恢复状态机、`EcatMaster` 周期主站循环、`TransportBackend` 与 `MockBackend` 虚拟从站仿真器、`Watchdog`、`DoubleBuffer`、`RtConfig`、`JitterStats` 与 `LatencyStats`。 |
 | [`apps/ecat-cli`](apps/ecat-cli) | **调试 CLI** | 提供 `validate`、`dump-sdo`、`scan`、`monitor`、`jog` 子命令，用于配置校验、SDO 字节排查与无硬件联调。 |
 | [`apps/task-editor`](apps/task-editor) | **Web 配置台** | 基于 Vue 3 + TypeScript 的轻量级双标签页 EtherCAT 拓扑配置器，支持 PDO 内存标尺、SDO 字节流高亮对照、实时冲突诊断与 YAML 双向导入导出。 |
+| [`firmware/aim-slave-core`](firmware/aim-slave-core) | **STM32 从站核心** | 纯 `#![no_std]`（零堆分配、零 `unsafe`）从站运行时引擎：逐字节参数握手、14 种任务动态实例化、大疆板载速度/单圈位置 PID、CAN/UART/I2C/DSHOT600 编解码与断线安全保护。 |
+| [`firmware/aim-ax58100`](firmware/aim-ax58100) | **AX58100 协议栈** | 纯 `#![no_std]` ASIX AX58100/ET1100 SPI PDI 驱动、ESM 状态机（INIT/PRE-OP/SAFE-OP/OP）与 CoE Mailbox SDO 服务器（含主机闭环联调仿真器）。 |
+| [`firmware/aim-h7-universal`](firmware/aim-h7-universal) | **STM32H7 固件** | 基于 `embassy-stm32` 的纯 Rust 裸机固件，通过 Cargo Feature 同时支持 **STM32H750VB (480 MHz)** 与 **STM32H723ZG (550 MHz)** 及标准/大 PDO 模式。 |
 
 ### 配置与文档
 
@@ -71,6 +74,12 @@ cargo run -p ecat-cli -- --config configs/topology/robot_full_example.yaml monit
 
 # 安全点动测试：对从站 0 的任务 0（0 号电机槽位）施加限幅电流并自动归零停机
 cargo run -p ecat-cli -- jog --slave 0 --task 0 --motor-idx 0 --value 500 --duration-ms 300
+
+# 使用真实纯 Rust STM32 从站固件 + AX58100 SPI/CoE 仿真栈联调（验证全部 SDO/PDO/CAN 链路）
+cargo run -p ecat-cli -- --config configs/topology/robot_full_example.yaml --backend firmware-sim monitor -n 200
+
+# 导出可直接烧录到 AX58100 的 512B ETG.1000 SII EEPROM 镜像（自动生成 CRC-8 校验）
+cargo run -p ecat-cli -- export-sii --module h750-large --sn 1008601 --out ax58100_h750_large.bin
 ```
 
 ---

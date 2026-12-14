@@ -9,8 +9,10 @@ name = "ecat-cli"
 path = "src/main.rs"
 
 [dependencies]
+aim-ax58100 = { workspace = true }
 aim-ecat-master = { workspace = true }
 aim-ecat-protocol = { workspace = true }
+aim-slave-core = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

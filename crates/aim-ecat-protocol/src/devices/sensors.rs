@@ -58,6 +58,14 @@ impl Ms5837TaskConfig {
         w.write_u8(self.osr_id as u8)?;
         Ok(())
     }
+
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let i2c_id = r.read_u8()?;
+        let osr_raw = r.read_u8()?;
+        let osr_id = Ms5837Osr::from_u8(osr_raw)
+            .ok_or(PdoError::InvalidParameter("invalid MS5837 osr_id"))?;
+        Ok(Self { i2c_id, osr_id })
+    }
 }
 
 /// Decoded MS5837-30BA pressure/temperature sample (`ReadMS5837BA30`, 9B TxPDO).
@@ -214,6 +222,18 @@ impl SuperCapTaskConfig {
         w.write_u32(self.chassis_to_cap_id)?;
         w.write_u32(self.cap_to_chassis_id)?;
         Ok(())
+    }
+
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid SuperCap connection_lost_write_action"))?;
+        Ok(Self {
+            connection_lost_write_action,
+            can_inst: r.read_u8()?,
+            chassis_to_cap_id: r.read_u32()?,
+            cap_to_chassis_id: r.read_u32()?,
+        })
     }
 }
 

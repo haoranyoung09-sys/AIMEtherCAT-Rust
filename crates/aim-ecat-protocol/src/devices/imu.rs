@@ -37,6 +37,16 @@ impl HipnucImuTaskConfig {
         w.write_u32(self.packet3_id)?;
         Ok(())
     }
+
+    /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        Ok(Self {
+            can_inst: r.read_u8()?,
+            packet1_id: r.read_u32()?,
+            packet2_id: r.read_u32()?,
+            packet3_id: r.read_u32()?,
+        })
+    }
 }
 
 /// IMU attitude and inertial measurement sample (HIPNUC HI92 protocol).

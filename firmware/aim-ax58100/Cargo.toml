@@ -1,0 +1,21 @@
+[package]
+name = "aim-ax58100"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["sim"]
+std = ["aim-ecat-protocol/std", "aim-slave-core/std"]
+sim = []
+
+[dependencies]
+aim-ecat-protocol = { path = "../../crates/aim-ecat-protocol", default-features = false }
+aim-slave-core = { path = "../aim-slave-core", default-features = false }
+
+[dev-dependencies]
+aim-ecat-protocol = { path = "../../crates/aim-ecat-protocol", features = ["std"] }
+aim-ecat-master = { path = "../../crates/aim-ecat-master" }
+
+[lints]
+workspace = true

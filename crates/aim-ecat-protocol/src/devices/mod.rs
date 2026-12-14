@@ -25,7 +25,7 @@ pub mod pwm;
 pub mod rc;
 pub mod sensors;
 
-use crate::io::ByteWriter;
+use crate::io::{ByteReader, ByteWriter};
 use crate::pdo::{ConnectionLostAction, PdoError};
 
 /// Official AIMEtherCAT Task / App Type ID (`aim::ecat::task::*_APP_ID`).
@@ -218,6 +218,37 @@ impl TaskKind {
         }
     }
 
+    /// Decode a task's SDO argument slice (including leading `task_type: u8` byte) on slave firmware.
+    pub fn decode_sdo_entry(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let type_raw = r.read_u8()?;
+        let type_id = TaskTypeId::from_u8(type_raw).ok_or(PdoError::UnknownTaskType(type_raw))?;
+        match type_id {
+            TaskTypeId::DjiRc => Ok(Self::DjiRc),
+            TaskTypeId::LkMotor => Ok(Self::LkMotor(lk_motor::LkMotorTaskConfig::decode_sdo_args(r)?)),
+            TaskTypeId::HipnucImuCan => {
+                Ok(Self::HipnucImuCan(imu::HipnucImuTaskConfig::decode_sdo_args(r)?))
+            }
+            TaskTypeId::Dshot => Ok(Self::Dshot(pwm::DshotTaskConfig::decode_sdo_args(r)?)),
+            TaskTypeId::DjiMotor => Ok(Self::DjiMotor(dji::DjiMotorTaskConfig::decode_sdo_args(r)?)),
+            TaskTypeId::OnBoardPwm => {
+                Ok(Self::OnBoardPwm(pwm::OnBoardPwmTaskConfig::decode_sdo_args(r)?))
+            }
+            TaskTypeId::ExternalPwm => {
+                Ok(Self::ExternalPwm(pwm::ExternalPwmTaskConfig::decode_sdo_args(r)?))
+            }
+            TaskTypeId::Ms5837 => Ok(Self::Ms5837(sensors::Ms5837TaskConfig::decode_sdo_args(r)?)),
+            TaskTypeId::Adc => Err(PdoError::InvalidParameter("ADC task (0x09) is disabled")),
+            TaskTypeId::CanPmu => Ok(Self::CanPmu),
+            TaskTypeId::SbusRc => Ok(Self::SbusRc),
+            TaskTypeId::DmMotor => Ok(Self::DmMotor(damiao::DmMotorTaskConfig::decode_sdo_args(r)?)),
+            TaskTypeId::SuperCap => {
+                Ok(Self::SuperCap(sensors::SuperCapTaskConfig::decode_sdo_args(r)?))
+            }
+            TaskTypeId::Vt13Rc => Ok(Self::Vt13Rc),
+            TaskTypeId::DdMotor => Ok(Self::DdMotor(dd_motor::DdMotorTaskConfig::decode_sdo_args(r)?)),
+        }
+    }
+
     /// Write safe initial/reset command bytes into `master_to_slave_buf` at `pdowrite_offset`.
     pub fn write_init_value(&self, buf: &mut [u8], offset: usize) -> Result<usize, PdoError> {
         match self {
@@ -382,4 +413,135 @@ pub enum TaskCommand {
     DmMotor(damiao::DmMotorCmd),
     SuperCap(sensors::SuperCapCmd),
     DdMotor(dd_motor::DdMotorGroupCmd),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_14_task_kinds_sdo_encode_decode_roundtrip() {
+        let tasks = [
+            TaskKind::DjiRc,
+            TaskKind::LkMotor(lk_motor::LkMotorTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                control_period: 1,
+                control_type: lk_motor::LkControlType::SpeedWithTorqueLimit,
+                can_packet_id: Some(0x141),
+                can_inst: 1,
+            }),
+            TaskKind::LkMotor(lk_motor::LkMotorTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::KeepLast,
+                control_period: 2,
+                control_type: lk_motor::LkControlType::BroadcastCurrent,
+                can_packet_id: None,
+                can_inst: 2,
+            }),
+            TaskKind::HipnucImuCan(imu::HipnucImuTaskConfig {
+                can_inst: 1,
+                packet1_id: 0x181,
+                packet2_id: 0x281,
+                packet3_id: 0x381,
+            }),
+            TaskKind::Dshot(pwm::DshotTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                dshot_id: 1,
+                init_value: 0,
+            }),
+            TaskKind::DjiMotor(dji::DjiMotorTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                control_period: 1,
+                can_packet_id: 0x200,
+                can_inst: 1,
+                motors: [
+                    dji::DjiMotorSlotConfig {
+                        can_id: 0x201,
+                        control_type: dji::DjiControlType::SingleRoundPosition,
+                        speed_pid: Some(dji::PidParams {
+                            kp: 12.0,
+                            ki: 0.2,
+                            kd: 0.0,
+                            max_out: 16000.0,
+                            max_iout: 2000.0,
+                        }),
+                        angle_pid: Some(dji::PidParams {
+                            kp: 0.5,
+                            ki: 0.0,
+                            kd: 0.1,
+                            max_out: 3000.0,
+                            max_iout: 0.0,
+                        }),
+                    },
+                    dji::DjiMotorSlotConfig::default(),
+                    dji::DjiMotorSlotConfig::default(),
+                    dji::DjiMotorSlotConfig::default(),
+                ],
+            }),
+            TaskKind::OnBoardPwm(pwm::OnBoardPwmTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                port_id: 1,
+                pwm_period: 20000,
+                init_value: 1500,
+            }),
+            TaskKind::ExternalPwm(pwm::ExternalPwmTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::KeepLast,
+                uart_id: 3,
+                pwm_period: 20000,
+                channel_num: 8,
+                init_value: 1500,
+            }),
+            TaskKind::Ms5837(sensors::Ms5837TaskConfig {
+                i2c_id: 1,
+                osr_id: sensors::Ms5837Osr::Osr4096,
+            }),
+            TaskKind::CanPmu,
+            TaskKind::SbusRc,
+            TaskKind::DmMotor(damiao::DmMotorTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                control_period: 1,
+                can_id: 0x01,
+                master_id: 0x11,
+                can_inst: 1,
+                control_type: damiao::DmControlType::Mit,
+                limits: damiao::DamiaoLimits::default(),
+            }),
+            TaskKind::SuperCap(sensors::SuperCapTaskConfig {
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                can_inst: 1,
+                chassis_to_cap_id: 0x210,
+                cap_to_chassis_id: 0x211,
+            }),
+            TaskKind::Vt13Rc,
+            TaskKind::DdMotor(dd_motor::DdMotorTaskConfig {
+                can_baudrate: 1,
+                connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+                control_period: 1,
+                can_packet_id: 0x32,
+                can_inst: 2,
+                motors: [
+                    dd_motor::DdMotorSlotConfig {
+                        can_id: 0x97,
+                        control_type: 2,
+                    },
+                    dd_motor::DdMotorSlotConfig::default(),
+                    dd_motor::DdMotorSlotConfig::default(),
+                    dd_motor::DdMotorSlotConfig::default(),
+                ],
+            }),
+        ];
+
+        let mut buf = [0u8; 512];
+        let mut w = ByteWriter::new(&mut buf);
+        for task in &tasks {
+            task.encode_sdo_entry(&mut w).unwrap();
+        }
+        let encoded_len = w.offset();
+
+        let mut r = ByteReader::new(&buf[..encoded_len]);
+        for expected in &tasks {
+            let decoded = TaskKind::decode_sdo_entry(&mut r).unwrap();
+            assert_eq!(&decoded, expected);
+        }
+        assert_eq!(r.remaining(), 0);
+    }
 }

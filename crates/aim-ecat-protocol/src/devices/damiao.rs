@@ -70,6 +70,29 @@ impl DmMotorTaskConfig {
         w.write_u8(self.control_type as u8)?;
         Ok(())
     }
+
+    /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid DM connection_lost_write_action"))?;
+        let control_period = r.read_u16()?;
+        let can_id = r.read_u16()?;
+        let master_id = r.read_u16()?;
+        let can_inst = r.read_u8()?;
+        let ctrl_raw = r.read_u8()?;
+        let control_type = DmControlType::from_u8(ctrl_raw)
+            .ok_or(PdoError::InvalidParameter("invalid DM control_type"))?;
+        Ok(Self {
+            connection_lost_write_action,
+            control_period,
+            can_id,
+            master_id,
+            can_inst,
+            control_type,
+            limits: DamiaoLimits::default(),
+        })
+    }
 }
 
 /// Parameter limits for mapping floating-point MIT commands/feedback to fixed-width integers.

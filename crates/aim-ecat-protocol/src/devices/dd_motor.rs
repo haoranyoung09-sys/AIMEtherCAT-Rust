@@ -74,6 +74,34 @@ impl DdMotorTaskConfig {
         }
         Ok(())
     }
+
+    /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let can_baudrate = r.read_u8()?;
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid DD connection_lost_write_action"))?;
+        let control_period = r.read_u16()?;
+        let can_packet_id = r.read_u32()?;
+        let mut motors = [DdMotorSlotConfig::default(); 4];
+        for m in &mut motors {
+            m.can_id = r.read_u32()?;
+        }
+        let can_inst = r.read_u8()?;
+        for m in &mut motors {
+            if m.is_enabled() {
+                m.control_type = r.read_u8()?;
+            }
+        }
+        Ok(Self {
+            can_baudrate,
+            connection_lost_write_action,
+            control_period,
+            can_packet_id,
+            can_inst,
+            motors,
+        })
+    }
 }
 
 /// Decoded feedback for a single DD motor (9 bytes in TxPDO).

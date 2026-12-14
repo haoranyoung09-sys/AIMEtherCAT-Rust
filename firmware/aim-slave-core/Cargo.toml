@@ -1,0 +1,18 @@
+[package]
+name = "aim-slave-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+std = ["aim-ecat-protocol/std"]
+
+[dependencies]
+aim-ecat-protocol = { path = "../../crates/aim-ecat-protocol", default-features = false }
+
+[dev-dependencies]
+aim-ecat-protocol = { path = "../../crates/aim-ecat-protocol", features = ["std"] }
+
+[lints]
+workspace = true

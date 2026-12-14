@@ -35,6 +35,17 @@ impl DshotTaskConfig {
         w.write_u16(self.init_value)?;
         Ok(())
     }
+
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid DSHOT connection_lost_write_action"))?;
+        Ok(Self {
+            connection_lost_write_action,
+            dshot_id: r.read_u8()?,
+            init_value: r.read_u16()?,
+        })
+    }
 }
 
 /// 4-channel DSHOT command (`WriteDSHOT`, 8B RxPDO).
@@ -102,6 +113,18 @@ impl OnBoardPwmTaskConfig {
         w.write_u16(self.init_value)?;
         Ok(())
     }
+
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid OnBoardPwm connection_lost_write_action"))?;
+        Ok(Self {
+            connection_lost_write_action,
+            port_id: r.read_u8()?,
+            pwm_period: r.read_u16()?,
+            init_value: r.read_u16()?,
+        })
+    }
 }
 
 /// 4-channel OnBoard PWM command (`WriteOnBoardPWM`, 8B RxPDO).
@@ -135,6 +158,28 @@ impl ExternalPwmTaskConfig {
         w.write_u8(self.channel_num)?;
         w.write_u16(self.init_value)?;
         Ok(())
+    }
+
+    pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
+        let action_raw = r.read_u8()?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
+            .ok_or(PdoError::InvalidParameter("invalid ExternalPwm connection_lost_write_action"))?;
+        let uart_id = r.read_u8()?;
+        let pwm_period = r.read_u16()?;
+        let channel_num = r.read_u8()?;
+        if channel_num == 0 || usize::from(channel_num) > MAX_EXTERNAL_PWM_CHANNELS {
+            return Err(PdoError::InvalidParameter(
+                "ExternalPwm channel_num out of range 1..=16",
+            ));
+        }
+        let init_value = r.read_u16()?;
+        Ok(Self {
+            connection_lost_write_action,
+            uart_id,
+            pwm_period,
+            channel_num,
+            init_value,
+        })
     }
 }
 

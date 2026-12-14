@@ -4,14 +4,19 @@
 //! Subcommands:
 //! - `validate`: Validate a TaskEditor `config.yaml` (SDO lengths, PDO bounds, overlaps)
 //! - `dump-sdo`: Print compiled SDO `arg_buf` hex bytes for each slave
-//! - `scan`:     Discover slaves, read SN (`0x1018:04`) & SW rev (`0x100A:00`), match config
-//! - `monitor`:  Run SDO handshake + 1 kHz cyclic PDO exchange, report RTT, jitter & telemetry
-//! - `jog`:      Safely jog a configured DJI / DM / LK / DD motor with bounded output
+//! - `scan`:       Discover slaves, read SN (`0x1018:04`) & SW rev (`0x100A:00`), match config
+//! - `monitor`:    Run SDO handshake + 1 kHz cyclic PDO exchange, report RTT, jitter & telemetry
+//! - `jog`:        Safely jog a configured DJI / DM / LK / DD motor with bounded output
+//! - `export-sii`: Generate a ready-to-flash ETG.1000 AX58100 SII EEPROM binary image
+
+mod firmware_backend;
 
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aim_ax58100::sii::{generate_ax58100_sii, sii_crc8_valid};
+use aim_ecat_master::backend::TransportBackend;
 use aim_ecat_master::{EcatMaster, MockBackend, RtConfig};
 use aim_ecat_protocol::config::TopologyConfig;
 use aim_ecat_protocol::devices::damiao::{DamiaoMitCmd, DmControlType, DmMotorCmd};
@@ -19,8 +24,28 @@ use aim_ecat_protocol::devices::dd_motor::{DdMotorCmd, DdMotorGroupCmd};
 use aim_ecat_protocol::devices::dji::{DjiMotorCmd, DjiMotorGroupCmd};
 use aim_ecat_protocol::devices::lk_motor::{LkControlType, LkMotorCmd, LkMotorFeedback};
 use aim_ecat_protocol::devices::{TaskCommand, TaskFeedback, TaskKind};
-use clap::{Parser, Subcommand};
+use aim_ecat_protocol::pdo::AimModuleSpec;
+use clap::{Parser, Subcommand, ValueEnum};
+use firmware_backend::FirmwareSimBackend;
 use tracing::info;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum BackendKind {
+    /// Lightweight virtual slave physics simulator (`MockBackend`).
+    Mock,
+    /// Full pure-Rust STM32 firmware + AX58100 SPI/CoE stack simulator (`aim-ax58100` + `aim-slave-core`).
+    FirmwareSim,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SiiModuleKind {
+    /// STM32H750 / H723 Universal Module (`0x03`, 80B Rx / 80B Tx).
+    H750,
+    /// STM32H750 / H723 Universal Large PDO (`0x04`, 80B Rx / 112B Tx).
+    H750Large,
+    /// HPM6E80 Universal Module (`0x05`, 80B Rx / 80B Tx).
+    Hpm6e80,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -37,9 +62,13 @@ struct Cli {
     #[arg(short = 'i', long)]
     interface: Option<String>,
 
-    /// Use virtual STM32H750/AX58100 MockBackend instead of real NIC (`--mock true|false`).
+    /// Use virtual backend instead of real NIC (`--mock true|false`).
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     mock: bool,
+
+    /// Transport simulator backend when `--mock true` (`mock` or `firmware-sim`).
+    #[arg(long, value_enum, default_value_t = BackendKind::Mock)]
+    backend: BackendKind,
 
     #[command(subcommand)]
     command: Commands,
@@ -52,6 +81,21 @@ enum Commands {
 
     /// Compile and dump the exact hex SDO argument buffer (`arg_buf`) for each slave.
     DumpSdo,
+
+    /// Generate a verified 512-byte ETG.1000 AX58100 SII EEPROM binary image (`.bin`).
+    ExportSii {
+        /// Target AIM Universal Module hardware variant.
+        #[arg(long, value_enum, default_value_t = SiiModuleKind::H750)]
+        module: SiiModuleKind,
+
+        /// 32-bit hardware Serial Number written into SII word `0x000E..0x000F`.
+        #[arg(long, default_value_t = 4587574)]
+        sn: u32,
+
+        /// Output path for the `.bin` EEPROM image (omit to print summary & hex header only).
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
 
     /// Scan EtherCAT bus, identify AIM Universal Modules via SDO 0x1018:04 & 0x100A:00.
     Scan,
@@ -239,6 +283,38 @@ fn main() {
         .init();
 
     let cli = Cli::parse();
+
+    if let Commands::ExportSii { module, sn, out } = cli.command {
+        let spec = match module {
+            SiiModuleKind::H750 => AimModuleSpec::H750_UNIVERSAL,
+            SiiModuleKind::H750Large => AimModuleSpec::H750_UNIVERSAL_LARGE_PDO,
+            SiiModuleKind::Hpm6e80 => AimModuleSpec::HPM6E80_UNIVERSAL,
+        };
+        let img = generate_ax58100_sii(spec, sn);
+        assert!(sii_crc8_valid(&img), "generated SII CRC-8 check failed");
+        println!(
+            "Generated AX58100 SII EEPROM image: {} (product=0x{:02X}, sn={}, {} bytes, CRC-8=0x{:02X} OK)",
+            spec.name,
+            spec.product_code,
+            sn,
+            img.len(),
+            img[14]
+        );
+        if let Some(path) = out {
+            if let Err(err) = std::fs::write(&path, img) {
+                eprintln!("Failed to write SII image '{}': {err}", path.display());
+                std::process::exit(1);
+            }
+            println!("Saved SII EEPROM binary to '{}'.", path.display());
+        } else {
+            for (row, chunk) in img[..64].chunks(16).enumerate() {
+                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+                println!("  {:04X}: {}", row * 16, hex.join(" "));
+            }
+        }
+        return;
+    }
+
     let topology = load_topology(&cli.config, cli.interface);
 
     // Offline commands that do not require an EtherCAT transport backend
@@ -320,14 +396,27 @@ fn main() {
     };
     rt.apply_current_thread();
 
+    match cli.backend {
+        BackendKind::Mock => run_with_backend(topology, MockBackend::new(), cli.command),
+        BackendKind::FirmwareSim => {
+            run_with_backend(topology, FirmwareSimBackend::new(), cli.command)
+        }
+    }
+}
+
+fn run_with_backend<B: TransportBackend>(
+    topology: TopologyConfig,
+    backend: B,
+    command: Commands,
+) {
     let cycle_period = Duration::from_micros(topology.cycle_us);
-    let mut master = EcatMaster::new(topology.clone(), MockBackend::new());
+    let mut master = EcatMaster::new(topology.clone(), backend);
     if let Err(err) = master.start() {
         eprintln!("Failed to start EtherCAT master: {err}");
         std::process::exit(1);
     }
 
-    match cli.command {
+    match command {
         Commands::Scan => {
             println!(
                 "EtherCAT scan complete on '{}' (cycle={}us, state={:?}, expected_wkc={})",
@@ -592,6 +681,6 @@ fn main() {
             info!("Motor jog finished; safe zero outputs sent and slaves returned to INIT");
         }
 
-        Commands::Validate | Commands::DumpSdo => unreachable!(),
+        Commands::Validate | Commands::DumpSdo | Commands::ExportSii { .. } => unreachable!(),
     }
 }

@@ -1,10 +1,14 @@
 [workspace]
 resolver = "3"
 members = [
-    # ===== 第一阶段（打通硬件：STM32H750 + AX58100 1kHz 收发与点动）=====
+    # ===== 第一阶段（打通硬件：STM32H750/H723 + AX58100 1kHz 收发与点动）=====
     "crates/aim-ecat-protocol",
     "crates/aim-ecat-master",
     "apps/ecat-cli",
+
+    # ===== STM32 从站固件核心层（纯 no_std，支持主机全闭环测试与 ARM 交叉编译）=====
+    "firmware/aim-slave-core",
+    "firmware/aim-ax58100",
 
     # ===== 第二阶段（兼容战队：原地替代 C++ EcatV2_Master）=====
     # "bridges/aim-bridge-ros2",
@@ -17,6 +21,10 @@ members = [
     # "bridges/aim-ffi-c",
     # "bridges/aim-ffi-py",
 ]
+# 裸机 Cortex-M7F 可执行固件独立交叉编译，不参与宿主机 x86_64/Linux 默认构建
+exclude = [
+    "firmware/aim-h7-universal",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,9 +33,11 @@ license = "MIT OR Apache-2.0"
 authors = ["AIM Robotics Team"]
 
 [workspace.dependencies]
-# Internal crates (Phase 1)
+# Internal crates (Phase 1 + STM32 Firmware Core)
 aim-ecat-protocol = { path = "crates/aim-ecat-protocol" }
 aim-ecat-master = { path = "crates/aim-ecat-master" }
+aim-slave-core = { path = "firmware/aim-slave-core" }
+aim-ax58100 = { path = "firmware/aim-ax58100" }
 
 # Serialization & Config
 serde = { version = "1.0", default-features = false, features = ["derive"] }

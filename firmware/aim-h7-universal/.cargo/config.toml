@@ -1,0 +1,15 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# For STM32H750VBTx (default):
+runner = "probe-rs run --chip STM32H750VBTx"
+# For STM32H723ZGTx, invoke with:
+#   cargo run --release --no-default-features --features h723 --config 'target.thumbv7em-none-eabihf.runner="probe-rs run --chip STM32H723ZGTx"'
+rustflags = [
+  "-C", "link-arg=-Tlink.x",
+  "-C", "link-arg=-Tdefmt.x",
+]
+
+[env]
+DEFMT_LOG = "info"
