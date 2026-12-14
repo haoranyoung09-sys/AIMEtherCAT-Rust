@@ -32,17 +32,14 @@ impl Default for RtConfig {
 impl RtConfig {
     /// Apply real-time thread attributes on the current thread.
     ///
-    /// On non-Linux hosts (Windows/macOS), this logs a notice and succeeds as a no-op
-    /// so host simulation works seamlessly.
+    /// On Linux, applies `mlockall`, CPU affinity (`sched_setaffinity`), and `SCHED_FIFO`
+    /// priority (`sched_setscheduler`) with graceful fallback warnings when run without
+    /// `CAP_SYS_NICE` / `CAP_IPC_LOCK`. On non-Linux hosts (Windows/macOS), logs a notice
+    /// and succeeds as a no-op so host simulation works seamlessly.
     pub fn apply_current_thread(&self) {
         #[cfg(target_os = "linux")]
         {
-            info!(
-                cpu_core = ?self.cpu_core,
-                fifo_priority = ?self.fifo_priority,
-                lock_memory = self.lock_memory,
-                "Applying Linux RT scheduling (hook libc sched_setscheduler / sched_setaffinity here)"
-            );
+            self.apply_linux_rt();
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -51,6 +48,59 @@ impl RtConfig {
                 fifo_priority = ?self.fifo_priority,
                 "Non-Linux host detected; skipping SCHED_FIFO / CPU pinning"
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    fn apply_linux_rt(&self) {
+        use tracing::warn;
+
+        if self.lock_memory {
+            let rc = unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) };
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                warn!(error = %err, "mlockall failed (grant CAP_IPC_LOCK or raise RLIMIT_MEMLOCK for hard RT)");
+            } else {
+                info!("Locked process memory with mlockall(MCL_CURRENT | MCL_FUTURE)");
+            }
+        }
+
+        if let Some(core) = self.cpu_core {
+            unsafe {
+                let mut set: libc::cpu_set_t = std::mem::zeroed();
+                libc::CPU_ZERO(&mut set);
+                libc::CPU_SET(core, &mut set);
+                let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    warn!(cpu_core = core, error = %err, "sched_setaffinity failed");
+                } else {
+                    info!(cpu_core = core, "Pinned EtherCAT cyclic thread to CPU core");
+                }
+            }
+        }
+
+        if let Some(prio) = self.fifo_priority {
+            unsafe {
+                let param = libc::sched_param {
+                    sched_priority: prio,
+                };
+                let rc = libc::sched_setscheduler(0, libc::SCHED_FIFO, &param);
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    warn!(
+                        fifo_priority = prio,
+                        error = %err,
+                        "sched_setscheduler(SCHED_FIFO) failed (grant CAP_SYS_NICE for hard RT)"
+                    );
+                } else {
+                    info!(
+                        fifo_priority = prio,
+                        "Enabled SCHED_FIFO real-time priority on EtherCAT cyclic thread"
+                    );
+                }
+            }
         }
     }
 }

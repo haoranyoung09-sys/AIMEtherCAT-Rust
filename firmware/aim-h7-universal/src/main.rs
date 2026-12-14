@@ -26,11 +26,12 @@ use aim_slave_core::{
     CanBusId, CanFrame, DshotOutputFrame, ExternalPwmOutputFrame, PwmOutputFrame, RcProtocolMode,
     SlaveOutputs, UniversalSlaveRuntime,
 };
+use cortex_m::prelude::_embedded_hal_Pwm as _;
 use defmt::{error, info, warn};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_stm32::can::{self, CanConfigurator, Frame, StandardId};
+use embassy_stm32::can::{self, CanConfigurator, Frame};
 use embassy_stm32::exti::ExtiInput;
 use embassy_stm32::gpio::{Level, Output, OutputType, Pull, Speed};
 use embassy_stm32::i2c::{self, I2c};
@@ -41,7 +42,7 @@ use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
 use embassy_stm32::usart::{self, DataBits, Parity, StopBits, Uart, UartRx, UartTx};
 use embassy_stm32::wdg::IndependentWatchdog;
 use embassy_stm32::{bind_interrupts, peripherals};
-use embassy_sync::blocking_mutex::Mutex as CriticalSectionMutex;
+use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel as AsyncChannel;
 use embassy_sync::signal::Signal;
@@ -338,11 +339,17 @@ async fn fdcan_task(bus: CanBusId, mut can: can::Can<'static>) {
             }
             Either::First(Err(_)) => {}
             Either::Second(tx_frame) => {
-                if let Some(std_id) = StandardId::new(tx_frame.id as u16) {
-                    let len = (tx_frame.len as usize).min(8);
-                    if let Ok(hw_frame) = Frame::new_standard(std_id, &tx_frame.data[..len]) {
+                let len = (tx_frame.len as usize).min(8);
+                if tx_frame.extended {
+                    if let Ok(hw_frame) =
+                        Frame::new_extended(tx_frame.id, &tx_frame.data[..len])
+                    {
                         let _ = can.write(&hw_frame).await;
                     }
+                } else if let Ok(hw_frame) =
+                    Frame::new_standard(tx_frame.id as u16, &tx_frame.data[..len])
+                {
+                    let _ = can.write(&hw_frame).await;
                 }
             }
         }
@@ -412,11 +419,11 @@ async fn pwm_dshot_task(mut pwm: SimplePwm<'static, peripherals::TIM1>) {
                     let freq_hz = (1_000_000u32 / u32::from(current_period_us)).max(1);
                     pwm.set_frequency(Hertz(freq_hz));
                 }
-                let max_duty = pwm.get_max_duty() as u32;
+                let max_duty = pwm.get_max_duty();
                 let period = u32::from(current_period_us.max(1));
                 for (idx, ch) in channels.iter().enumerate() {
                     let pulse_us = u32::from(frame.channels[idx]).min(period);
-                    let duty = ((pulse_us * max_duty) / period) as u16;
+                    let duty = ((u64::from(pulse_us) * u64::from(max_duty)) / u64::from(period)) as u32;
                     pwm.set_duty(*ch, duty);
                 }
             }
@@ -426,15 +433,15 @@ async fn pwm_dshot_task(mut pwm: SimplePwm<'static, peripherals::TIM1>) {
                     // DSHOT600 carrier = 600 kHz (1.667 us bit cell)
                     pwm.set_frequency(Hertz(600_000));
                 }
-                let arr = pwm.get_max_duty();
+                let arr = pwm.get_max_duty().min(u32::from(u16::MAX)) as u16;
                 // 4-channel interleaved 18-slot CCR waveform (16 bits + 2 low reset slots)
                 let burst = encode_dshot_dma_burst_4ch(dshot.packets, arr);
                 for slot in 0..18 {
                     let base = slot * 4;
-                    pwm.set_duty(Channel::Ch1, burst[base]);
-                    pwm.set_duty(Channel::Ch2, burst[base + 1]);
-                    pwm.set_duty(Channel::Ch3, burst[base + 2]);
-                    pwm.set_duty(Channel::Ch4, burst[base + 3]);
+                    pwm.set_duty(Channel::Ch1, u32::from(burst[base]));
+                    pwm.set_duty(Channel::Ch2, u32::from(burst[base + 1]));
+                    pwm.set_duty(Channel::Ch3, u32::from(burst[base + 2]));
+                    pwm.set_duty(Channel::Ch4, u32::from(burst[base + 3]));
                 }
             }
         }

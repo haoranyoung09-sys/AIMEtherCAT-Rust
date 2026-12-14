@@ -10,8 +10,8 @@ use aim_ecat_protocol::pdo::AimModuleSpec;
 use embassy_stm32::gpio::Output;
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::rcc::{
-    AHBPrescaler, APBPrescaler, Hse, HseMode, Pll, PllDiv, PllMul, PllPreDiv, PllSource,
-    SupplyConfig, Sysclk, VoltageScale, mux,
+    AHBPrescaler, APBPrescaler, Hse, HseMode, Pll, PllDiv, PllMul, PllPreDiv, PllSource, Sysclk,
+    VoltageScale, mux,
 };
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
@@ -61,7 +61,6 @@ pub const fn mcu_name() -> &'static str {
 /// - `h723`: PLL1P = 550 MHz SYSCLK, 275 MHz HCLK, 137.5 MHz APB, PLL1Q = 55 MHz / PLL2Q = 80 MHz FDCAN
 pub fn build_rcc_config() -> Config {
     let mut cfg = Config::default();
-    cfg.rcc.supply_config = SupplyConfig::LDO;
     cfg.rcc.voltage_scale = VoltageScale::Scale0;
     cfg.rcc.hse = Some(Hse {
         freq: Hertz(25_000_000),

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  CycloneDDS isolation profile for AIMEtherCAT-Rust + ROS 2.
+  Restricts ROS 2 DDS traffic strictly to loopback (`lo`) so DDS discovery/multicast
+  packets never enter the dedicated EtherCAT NIC (e.g. `enp2s0`).
+
+  Usage:
+    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+    export CYCLONEDDS_URI="file://$(pwd)/bridges/aim-bridge-ros2/ros2/aim_ecat_ros2_bridge/config/cyclonedds_isolated.xml"
+-->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <!-- Replace `lo` with your non-EtherCAT debug NIC (e.g. `wlan0`) if remote ROS 2 debugging is needed.
+             NEVER list the EtherCAT NIC (`enp2s0`) here. -->
+        <NetworkInterface name="lo" />
+      </Interfaces>
+      <AllowMulticast>default</AllowMulticast>
+    </General>
+  </Domain>
+</CycloneDDS>

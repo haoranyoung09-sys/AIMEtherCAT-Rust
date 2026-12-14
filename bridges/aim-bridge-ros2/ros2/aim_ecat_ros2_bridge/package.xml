@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>aim_ecat_ros2_bridge</name>
+  <version>0.1.0</version>
+  <description>ROS 2 bridge node connecting to AIMEtherCAT-Rust ecat-daemon over authenticated 127.0.0.1 IPC.</description>
+  <maintainer email="aim-robotics@example.com">AIM Robotics Team</maintainer>
+  <license>MIT OR Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>custom_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

@@ -11,8 +11,8 @@ members = [
     "firmware/aim-ax58100",
 
     # ===== 第二阶段（兼容战队：原地替代 C++ EcatV2_Master）=====
-    # "bridges/aim-bridge-ros2",
-    # "apps/ecat-daemon",
+    "bridges/aim-bridge-ros2",
+    "apps/ecat-daemon",
 
     # ===== 第三阶段（纯 Rust 电控 & 多语言扩展）=====
     # "crates/aim-ctrl-core",
@@ -33,15 +33,19 @@ license = "MIT OR Apache-2.0"
 authors = ["AIM Robotics Team"]
 
 [workspace.dependencies]
-# Internal crates (Phase 1 + STM32 Firmware Core)
+# Internal crates (Phase 1 + Phase 2 ROS 2 Bridge + STM32 Firmware Core)
 aim-ecat-protocol = { path = "crates/aim-ecat-protocol" }
 aim-ecat-master = { path = "crates/aim-ecat-master" }
+aim-bridge-ros2 = { path = "bridges/aim-bridge-ros2" }
 aim-slave-core = { path = "firmware/aim-slave-core" }
 aim-ax58100 = { path = "firmware/aim-ax58100" }
 
 # Serialization & Config
 serde = { version = "1.0", default-features = false, features = ["derive"] }
+serde_json = "1.0"
 serde_yaml = "0.9"
+getrandom = "0.3"
+libc = "0.2"
 
 # Error handling & Logging
 thiserror = "2.0"

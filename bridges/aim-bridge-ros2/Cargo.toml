@@ -1,0 +1,16 @@
+[package]
+name = "aim-bridge-ros2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ROS 2 topic manifest, custom_msgs codec, and authenticated IPC wire protocol for AIMEtherCAT-Rust"
+
+[dependencies]
+aim-ecat-master = { workspace = true }
+aim-ecat-protocol = { workspace = true }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

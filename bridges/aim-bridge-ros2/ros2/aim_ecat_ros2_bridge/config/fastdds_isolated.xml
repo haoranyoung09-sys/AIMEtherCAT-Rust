@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  FastDDS isolation profile for AIMEtherCAT-Rust + ROS 2.
+  Restricts UDPv4 traffic strictly to 127.0.0.1 so DDS packets never pollute the EtherCAT NIC.
+
+  Usage:
+    export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    export FASTRTPS_DEFAULT_PROFILES_FILE="$(pwd)/bridges/aim-bridge-ros2/ros2/aim_ecat_ros2_bridge/config/fastdds_isolated.xml"
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>loopback_only_udp</transport_id>
+      <type>UDPv4</type>
+      <interfaceWhiteList>
+        <address>127.0.0.1</address>
+      </interfaceWhiteList>
+    </transport_descriptor>
+  </transport_descriptors>
+
+  <participant profile_name="ecat_isolated_participant" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>loopback_only_udp</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

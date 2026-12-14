@@ -1,0 +1,19 @@
+# DJI VT13 Image-Transmission Remote Controller feedback (Task 0x0E)
+uint8 online
+float32 right_x
+float32 right_y
+float32 left_x
+float32 left_y
+float32 dial
+uint8 gear_switching
+uint8 pause_button
+uint8 left_custom_button
+uint8 right_custom_button
+uint8 trigger_button
+int16 mouse_x
+int16 mouse_y
+int16 mouse_z
+uint8 mouse_left
+uint8 mouse_mid
+uint8 mouse_right
+uint16 key

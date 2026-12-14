@@ -6,12 +6,12 @@
 
 通过 Cargo Feature 切换目标芯片与 PDO 规格：
 
-| 构建目标 | 命令 | 说明 |
-| --- | --- | --- |
-| **STM32H750VB (标准 80B/80B)** | `cargo build --release` | 默认启用 `h750`，480 MHz，128 KB Flash (`memory-h750.x`)，`ProductCode = 0x03` |
-| **STM32H750VB (大 PDO 80B/112B)** | `cargo build --release --features large-pdo` | 启用 `h750 + large-pdo`，`ProductCode = 0x04` |
-| **STM32H723ZG (标准 80B/80B)** | `cargo build --release --no-default-features --features h723` | 550 MHz，1 MB Flash (`memory-h723.x`)，`ProductCode = 0x03` |
-| **STM32H723ZG (大 PDO 80B/112B)** | `cargo build --release --no-default-features --features h723,large-pdo` | 550 MHz，大 PDO `ProductCode = 0x04` |
+| 构建目标 | 命令 | 实测 Flash / RAM 占用 | 说明 |
+| --- | --- | --- | --- |
+| **STM32H750VB (标准 80B/80B)** | `cargo build --release` | **98.52 KB** / 128 KB Flash · **17.02 KB** / 128 KB DTCM | 默认启用 `h750`，480 MHz (`memory-h750.x`)，`ProductCode = 0x03` |
+| **STM32H750VB (大 PDO 80B/112B)** | `cargo build --release --features large-pdo` | **98.53 KB** / 128 KB Flash · **17.02 KB** / 128 KB DTCM | 启用 `h750 + large-pdo`，`ProductCode = 0x04` |
+| **STM32H723ZG (标准 80B/80B)** | `cargo build --release --no-default-features --features h723` | **98.78 KB** / 1024 KB Flash · **17.02 KB** / 128 KB DTCM | 550 MHz (`memory-h723.x`)，`ProductCode = 0x03` |
+| **STM32H723ZG (大 PDO 80B/112B)** | `cargo build --release --no-default-features --features h723,large-pdo` | **98.79 KB** / 1024 KB Flash · **17.02 KB** / 128 KB DTCM | 550 MHz，大 PDO `ProductCode = 0x04` |
 
 ## 环境准备（首次交叉编译与烧录）
 

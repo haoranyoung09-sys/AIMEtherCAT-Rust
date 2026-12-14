@@ -1,4 +1,5 @@
 /target
+firmware/*/target/
 Cargo.lock
 
 # IDE & OS
@@ -17,8 +18,11 @@ __pycache__/
 *.egg-info/
 .venv/
 
-# C++ build directories
+# C++ & ROS 2 Colcon build directories
 examples/**/build/
+bridges/aim-bridge-ros2/ros2/build/
+bridges/aim-bridge-ros2/ros2/install/
+bridges/aim-bridge-ros2/ros2/log/
 
 # Web TaskEditor build artifacts
 apps/task-editor/node_modules/

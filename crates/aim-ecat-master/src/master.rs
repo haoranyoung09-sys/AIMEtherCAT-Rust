@@ -236,6 +236,20 @@ impl<B: TransportBackend> EcatMaster<B> {
         self.watchdog.kick(Instant::now());
     }
 
+    /// Immediately override all slave actuator outputs with their safe initial/zero values.
+    ///
+    /// Used by emergency-stop commands from ROS 2 or local control clients while keeping
+    /// the EtherCAT bus in `OP` so telemetry continues to stream.
+    pub fn emergency_stop(&mut self) {
+        for (i, slave) in self.slaves.iter_mut().enumerate() {
+            slave.write_safe_outputs();
+            if let Some(out) = self.raw_outputs.get_mut(i) {
+                slave.on_transmit(out);
+            }
+        }
+        warn!("Emergency stop triggered: all slave outputs driven to safe init/zero values");
+    }
+
     /// Returns true once every AIM Universal Module on the bus has finished its argument
     /// handshake and entered `SLAVE_CONFIRM_READY`.
     pub fn all_slaves_ready(&self) -> bool {

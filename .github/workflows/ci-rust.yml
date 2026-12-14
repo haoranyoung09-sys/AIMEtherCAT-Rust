@@ -1,0 +1,83 @@
+name: Rust Master & STM32H7 Firmware CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'bridges/**'
+      - 'apps/ecat-cli/**'
+      - 'apps/ecat-daemon/**'
+      - 'firmware/**'
+      - 'configs/**'
+      - '.github/workflows/ci-rust.yml'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'bridges/**'
+      - 'apps/ecat-cli/**'
+      - 'apps/ecat-daemon/**'
+      - 'firmware/**'
+      - 'configs/**'
+      - '.github/workflows/ci-rust.yml'
+  workflow_dispatch:
+
+jobs:
+  host-and-loopback:
+    name: Host Tests, Loopback & Release Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+
+      - name: Run workspace unit & Master-STM32 loopback tests
+        run: cargo test --workspace
+
+      - name: Verify strict no_std ARM Cortex-M7F compilation
+        run: cargo check --target thumbv7em-none-eabihf -p aim-ecat-protocol -p aim-slave-core -p aim-ax58100 --no-default-features
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Smoke-test ecat-cli firmware simulator & SII generator
+        run: |
+          ./target/release/ecat-cli --config configs/topology/ax58100_bench.yaml validate
+          ./target/release/ecat-cli --config configs/topology/robot_full_example.yaml validate
+          ./target/release/ecat-cli --config configs/topology/robot_full_example.yaml --backend firmware-sim monitor -n 50 --print-every 25
+          ./target/release/ecat-cli export-sii --module h750-large --sn 1008601 --out /tmp/ax58100.bin
+
+  stm32h7-firmware:
+    name: STM32H750 & STM32H723 Firmware Cross-Compile
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware/aim-h7-universal
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain with thumbv7em-none-eabihf
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+
+      - name: Build STM32H750VB (Standard 80B/80B)
+        run: cargo build --release
+
+      - name: Build STM32H750VB (Large PDO 80B/112B)
+        run: cargo build --release --features large-pdo
+
+      - name: Build STM32H723ZG (Standard 80B/80B)
+        run: cargo build --release --no-default-features --features h723
+
+      - name: Build STM32H723ZG (Large PDO 80B/112B)
+        run: cargo build --release --no-default-features --features h723,large-pdo
