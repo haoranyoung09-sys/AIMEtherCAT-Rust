@@ -252,12 +252,13 @@ function renderTaskYamlLines(
     `${indent}sdowrite_task_type: !uint8_t ${task.typeId}`,
   ]
 
-  if (hasRead) {
+  const meta = TASK_CATALOG[task.typeId]
+  if (hasRead || meta.hasRead) {
     lines.push(
       `${indent}conf_connection_lost_read_action: !uint8_t ${fmtHex(task.connectionLostReadAction)}`,
     )
   }
-  if (hasWrite) {
+  if (hasWrite || meta.hasWrite) {
     lines.push(
       `${indent}sdowrite_connection_lost_write_action: !uint8_t ${fmtHex(task.connectionLostWriteAction)}`,
     )
@@ -418,6 +419,13 @@ function collectSlaveDiagnostics(
       slaveSn: snStr,
       message: '从站至少需要配置 1 个任务，否则主站校验会失败',
     })
+  } else if (slave.tasks.length > 255) {
+    diags.push({
+      level: 'error',
+      slaveId: slave.id,
+      slaveSn: snStr,
+      message: `任务数量 ${slave.tasks.length} 超过协议上限 (255)`,
+    })
   }
 
   if (txPdoUsed > spec.txPdoLimit) {
@@ -553,6 +561,23 @@ function collectSlaveDiagnostics(
         break
       }
       case TaskTypeId.DmMotor:
+        if (
+          !Number.isFinite(task.pMax) ||
+          task.pMax <= 0 ||
+          !Number.isFinite(task.vMax) ||
+          task.vMax <= 0 ||
+          !Number.isFinite(task.tMax) ||
+          task.tMax <= 0
+        ) {
+          diags.push({
+            level: 'error',
+            slaveId: slave.id,
+            slaveSn: snStr,
+            taskId: task.id,
+            appName,
+            message: 'DM Motor 量程参数 (pMax / vMax / tMax) 必须为正数',
+          })
+        }
         claimCanId(task.canInst, task.canId, appName, task.id, 'DM 控制 ID')
         claimCanId(task.canInst, task.masterId, appName, task.id, 'DM Master 反馈 ID')
         break

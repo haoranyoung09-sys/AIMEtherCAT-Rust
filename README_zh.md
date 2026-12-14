@@ -26,13 +26,14 @@
 | [`crates/aim-ecat-protocol`](crates/aim-ecat-protocol) | **L0 协议层** | `#![no_std]` 线级 PDO 帧（`UniversalRxPdo`/`UniversalTxPdo`、`ArgTransferFrame`）、小端序编解码（含 `f16`）、14 种官方任务编解码与 SDO 参数序列化，以及 `std` 下的 TaskEditor YAML 解析校验器。 |
 | [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 主站层** | `DeviceRegistry`、`AimUniversalModule` 握手与热恢复状态机、`EcatMaster` 周期主站循环、`TransportBackend` 与 `MockBackend` 虚拟从站仿真器、`Watchdog`、`DoubleBuffer`、`RtConfig`、`JitterStats` 与 `LatencyStats`。 |
 | [`apps/ecat-cli`](apps/ecat-cli) | **调试 CLI** | 提供 `validate`、`dump-sdo`、`scan`、`monitor`、`jog` 子命令，用于配置校验、SDO 字节排查与无硬件联调。 |
-| [`apps/task-editor`](apps/task-editor) | **Web 配置台** | 基于 Vue 3 + TypeScript 的轻量级三栏 EtherCAT 拓扑配置器，支持 PDO 内存标尺、SDO 字节流高亮对照与 YAML 双向导入导出。 |
+| [`apps/task-editor`](apps/task-editor) | **Web 配置台** | 基于 Vue 3 + TypeScript 的轻量级双标签页 EtherCAT 拓扑配置器，支持 PDO 内存标尺、SDO 字节流高亮对照、实时冲突诊断与 YAML 双向导入导出。 |
 
 ### 配置与文档
 
+- [`docs/USER_GUIDE_zh.md`](docs/USER_GUIDE_zh.md) — **完整实战操作教程**（环境搭建、Web TaskEditor 配置流程、`ecat-cli` 全命令演示、YAML 调优、Rust 集成示例与 FAQ）
+- [`docs/ax58100_pdo_map.md`](docs/ax58100_pdo_map.md) — AIMEtherCAT Universal Module SDO/PDO 握手与 14 种任务字节偏移规范
 - [`configs/topology/ax58100_bench.yaml`](configs/topology/ax58100_bench.yaml) — 单从站桌面联调 TaskEditor 配置（大疆电机 + 超核 IMU + DJI RC）
 - [`configs/topology/robot_full_example.yaml`](configs/topology/robot_full_example.yaml) — 多任务大 PDO（`0x04`）机器人配置（DJI RC + DM MIT + LK 广播 4 电机 + 超电 + 超核 IMU）
-- [`docs/ax58100_pdo_map.md`](docs/ax58100_pdo_map.md) — AIMEtherCAT Universal Module SDO/PDO 握手与 14 种任务字节偏移规范
 
 ---
 

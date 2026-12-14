@@ -5,7 +5,7 @@
 //! `!int32_t`, `!float`, `!std::string`) and compiles exact byte-for-byte `arg_buf` SDO
 //! blobs identical to `AIMEtherCAT/EcatV2_Master`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_yaml::Value;
@@ -164,9 +164,35 @@ impl TopologyConfig {
         self.slaves.iter().find(|s| s.sn == sn)
     }
 
-    /// Validate all slaves in this topology (SDO length, task counts, PDO bounds & overlaps).
+    /// Validate all slaves in this topology (cycle/watchdog bounds, unique SNs,
+    /// SDO length, task counts, task parameter bounds, PDO bounds & overlaps).
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.cycle_us == 0 {
+            return Err(ConfigError::InvalidField {
+                key: "cycle_us".into(),
+                reason: "cycle_us must be greater than 0".into(),
+            });
+        }
+        if self.watchdog_timeout_ms == 0 {
+            return Err(ConfigError::InvalidField {
+                key: "watchdog_timeout_ms".into(),
+                reason: "watchdog_timeout_ms must be greater than 0".into(),
+            });
+        }
+        if self.slaves.is_empty() {
+            return Err(ConfigError::InvalidField {
+                key: "slaves".into(),
+                reason: "topology must contain at least one slave".into(),
+            });
+        }
+        let mut seen_sns = BTreeSet::new();
         for slave in &self.slaves {
+            if !seen_sns.insert(slave.sn) {
+                return Err(ConfigError::Validation {
+                    sn: slave.sn,
+                    reason: format!("duplicate slave serial number sn{}", slave.sn),
+                });
+            }
             slave.validate(slave.module_kind.spec())?;
         }
         Ok(())
@@ -177,9 +203,14 @@ impl SlaveModuleConfig {
     /// Compile the exact binary SDO `arg_buf` (`[task_count, task1_entry..., ...]`)
     /// matching `AimUniversalModule::on_setup` in `EcatV2_Master`.
     pub fn compile_arg_buf(&self) -> Result<Vec<u8>, ConfigError> {
-        let mut scratch = vec![0u8; 4096];
+        let task_count = u8::try_from(self.tasks.len()).map_err(|_| ConfigError::Validation {
+            sn: self.sn,
+            reason: format!("task count {} exceeds protocol limit 255", self.tasks.len()),
+        })?;
+        let capacity = usize::from(self.sdo_len).max(4096);
+        let mut scratch = vec![0u8; capacity];
         let mut w = ByteWriter::new(&mut scratch);
-        w.write_u8(self.tasks.len() as u8)?;
+        w.write_u8(task_count)?;
         for task in &self.tasks {
             task.kind.encode_sdo_entry(&mut w)?;
         }
@@ -243,6 +274,41 @@ impl SlaveModuleConfig {
         let mut write_used = vec![false; spec.master_to_slave_buf_len];
 
         for t in &self.tasks {
+            match t.kind {
+                TaskKind::ExternalPwm(c) => {
+                    if c.channel_num == 0 || usize::from(c.channel_num) > crate::devices::pwm::MAX_EXTERNAL_PWM_CHANNELS {
+                        return Err(ConfigError::Validation {
+                            sn: self.sn,
+                            reason: format!(
+                                "{} ExternalPwm channel_num {} must be in 1..={}",
+                                t.app_name,
+                                c.channel_num,
+                                crate::devices::pwm::MAX_EXTERNAL_PWM_CHANNELS
+                            ),
+                        });
+                    }
+                }
+                TaskKind::DmMotor(c) => {
+                    let lim = c.limits;
+                    if !(lim.p_max.is_finite()
+                        && lim.p_max > 0.0
+                        && lim.v_max.is_finite()
+                        && lim.v_max > 0.0
+                        && lim.t_max.is_finite()
+                        && lim.t_max > 0.0)
+                    {
+                        return Err(ConfigError::Validation {
+                            sn: self.sn,
+                            reason: format!(
+                                "{} DmMotor limits (p_max={}, v_max={}, t_max={}) must be finite positive numbers",
+                                t.app_name, lim.p_max, lim.v_max, lim.t_max
+                            ),
+                        });
+                    }
+                }
+                _ => {}
+            }
+
             let rlen = t.kind.pdo_read_len();
             if rlen > 0 {
                 let start = usize::from(t.pdoread_offset);
@@ -627,12 +693,54 @@ fn parse_tagged_or_plain(key: &str, v: &Value) -> Result<TypedScalar, ConfigErro
             let tag = tagged.tag.to_string();
             let inner = &tagged.value;
             match tag.as_str() {
-                "!uint8_t" => Ok(TypedScalar::U8(parse_u64_val(key, inner)? as u8)),
-                "!int8_t" => Ok(TypedScalar::I8(parse_i64_val(key, inner)? as i8)),
-                "!uint16_t" => Ok(TypedScalar::U16(parse_u64_val(key, inner)? as u16)),
-                "!int16_t" => Ok(TypedScalar::I16(parse_i64_val(key, inner)? as i16)),
-                "!uint32_t" => Ok(TypedScalar::U32(parse_u64_val(key, inner)? as u32)),
-                "!int32_t" => Ok(TypedScalar::I32(parse_i64_val(key, inner)? as i32)),
+                "!uint8_t" => {
+                    let raw = parse_u64_val(key, inner)?;
+                    let val = u8::try_from(raw).map_err(|_| ConfigError::InvalidField {
+                        key: key.into(),
+                        reason: format!("value {raw} overflows !uint8_t (0..=255)"),
+                    })?;
+                    Ok(TypedScalar::U8(val))
+                }
+                "!int8_t" => {
+                    let raw = parse_i64_val(key, inner)?;
+                    let val = i8::try_from(raw).map_err(|_| ConfigError::InvalidField {
+                        key: key.into(),
+                        reason: format!("value {raw} overflows !int8_t (-128..=127)"),
+                    })?;
+                    Ok(TypedScalar::I8(val))
+                }
+                "!uint16_t" => {
+                    let raw = parse_u64_val(key, inner)?;
+                    let val = u16::try_from(raw).map_err(|_| ConfigError::InvalidField {
+                        key: key.into(),
+                        reason: format!("value {raw} overflows !uint16_t (0..=65535)"),
+                    })?;
+                    Ok(TypedScalar::U16(val))
+                }
+                "!int16_t" => {
+                    let raw = parse_i64_val(key, inner)?;
+                    let val = i16::try_from(raw).map_err(|_| ConfigError::InvalidField {
+                        key: key.into(),
+                        reason: format!("value {raw} overflows !int16_t (-32768..=32767)"),
+                    })?;
+                    Ok(TypedScalar::I16(val))
+                }
+                "!uint32_t" => {
+                    let raw = parse_u64_val(key, inner)?;
+                    let val = u32::try_from(raw).map_err(|_| ConfigError::InvalidField {
+                        key: key.into(),
+                        reason: format!("value {raw} overflows !uint32_t"),
+                    })?;
+                    Ok(TypedScalar::U32(val))
+                }
+                "!int32_t" => {
+                    let raw = parse_i64_val(key, inner)?;
+                    let val = i32::try_from(raw).map_err(|_| ConfigError::InvalidField {
+                        key: key.into(),
+                        reason: format!("value {raw} overflows !int32_t"),
+                    })?;
+                    Ok(TypedScalar::I32(val))
+                }
                 "!float" => Ok(TypedScalar::F32(parse_f32_val(key, inner)?)),
                 "!std::string" => Ok(TypedScalar::Str(parse_str_val(key, inner)?)),
                 other => Err(ConfigError::UnsupportedTag {
@@ -643,9 +751,17 @@ fn parse_tagged_or_plain(key: &str, v: &Value) -> Result<TypedScalar, ConfigErro
         }
         Value::Number(n) => {
             if let Some(u) = n.as_u64() {
-                Ok(TypedScalar::U32(u as u32))
+                let val = u32::try_from(u).map_err(|_| ConfigError::InvalidField {
+                    key: key.into(),
+                    reason: format!("unsigned literal {u} exceeds u32 range"),
+                })?;
+                Ok(TypedScalar::U32(val))
             } else if let Some(i) = n.as_i64() {
-                Ok(TypedScalar::I32(i as i32))
+                let val = i32::try_from(i).map_err(|_| ConfigError::InvalidField {
+                    key: key.into(),
+                    reason: format!("signed literal {i} exceeds i32 range"),
+                })?;
+                Ok(TypedScalar::I32(val))
             } else if let Some(f) = n.as_f64() {
                 Ok(TypedScalar::F32(f as f32))
             } else {
@@ -911,5 +1027,108 @@ slaves:
         let cfg = TopologyConfig::from_yaml_str(yaml).unwrap();
         let err = cfg.validate().unwrap_err();
         assert!(err.to_string().contains("overlaps"), "got: {err}");
+    }
+
+    #[test]
+    fn rejects_integer_tag_overflow_and_duplicate_sn() {
+        let overflow_yaml = r#"
+slaves:
+  - sn1001:
+      sdo_len: !uint16_t 2
+      task_count: !uint8_t 300
+      tasks:
+        - app_1:
+            sdowrite_task_type: !uint8_t 1
+            pdoread_offset: !uint16_t 0
+"#;
+        let err = TopologyConfig::from_yaml_str(overflow_yaml).unwrap_err();
+        assert!(err.to_string().contains("overflows !uint8_t"), "got: {err}");
+
+        let dup_sn_yaml = r#"
+slaves:
+  - sn1001:
+      sdo_len: !uint16_t 2
+      task_count: !uint8_t 1
+      tasks:
+        - app_1:
+            sdowrite_task_type: !uint8_t 1
+            pdoread_offset: !uint16_t 0
+  - sn1001:
+      sdo_len: !uint16_t 2
+      task_count: !uint8_t 1
+      tasks:
+        - app_1:
+            sdowrite_task_type: !uint8_t 1
+            pdoread_offset: !uint16_t 0
+"#;
+        let cfg = TopologyConfig::from_yaml_str(dup_sn_yaml).unwrap();
+        let err = cfg.validate().unwrap_err();
+        assert!(err.to_string().contains("duplicate slave serial number"), "got: {err}");
+    }
+
+    #[test]
+    fn rejects_mismatched_dm_lk_and_ext_pwm_command_modes() {
+        use crate::devices::damiao::{DamiaoLimits, DmControlType, DmMotorCmd, DmMotorTaskConfig};
+        use crate::devices::lk_motor::{LkControlType, LkMotorCmd, LkMotorTaskConfig};
+        use crate::devices::pwm::{ExternalPwmCmd, ExternalPwmTaskConfig};
+        use crate::devices::TaskCommand;
+
+        let mut buf = [0u8; 80];
+
+        let dm_speed = TaskKind::DmMotor(DmMotorTaskConfig {
+            connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+            control_period: 1,
+            can_id: 1,
+            master_id: 0x11,
+            can_inst: 1,
+            control_type: DmControlType::Speed,
+            limits: DamiaoLimits::default(),
+        });
+        assert!(
+            dm_speed
+                .encode_command(
+                    &TaskCommand::DmMotor(DmMotorCmd::Mit(Default::default())),
+                    &mut buf,
+                    0,
+                )
+                .is_err()
+        );
+
+        let lk_torque = TaskKind::LkMotor(LkMotorTaskConfig {
+            connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+            control_period: 1,
+            control_type: LkControlType::Torque,
+            can_packet_id: Some(0x141),
+            can_inst: 1,
+        });
+        assert!(
+            lk_torque
+                .encode_command(
+                    &TaskCommand::LkMotor(LkMotorCmd::BroadcastCurrent { currents: [0; 4] }),
+                    &mut buf,
+                    0,
+                )
+                .is_err()
+        );
+
+        let ext_pwm = TaskKind::ExternalPwm(ExternalPwmTaskConfig {
+            connection_lost_write_action: ConnectionLostAction::ResetToDefault,
+            uart_id: 1,
+            pwm_period: 20000,
+            channel_num: 4,
+            init_value: 1500,
+        });
+        assert!(
+            ext_pwm
+                .encode_command(
+                    &TaskCommand::ExternalPwm(ExternalPwmCmd {
+                        channel_num: 8,
+                        channels: [1500; 16],
+                    }),
+                    &mut buf,
+                    0,
+                )
+                .is_err()
+        );
     }
 }

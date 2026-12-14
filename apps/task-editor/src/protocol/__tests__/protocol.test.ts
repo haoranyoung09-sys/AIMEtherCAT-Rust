@@ -138,4 +138,32 @@ describe('AIMEtherCAT TaskEditor Protocol Compiler & Importer', () => {
     expect(res.diagnostics.some((d) => d.message.includes('当前固件不支持'))).toBe(true)
     expect(res.diagnostics.some((d) => d.message.includes('CAN ID 冲突'))).toBe(true)
   })
+
+  it('keeps SDO and YAML parity for zero-enabled DJI motors and validates DM limits', () => {
+    const emptyDji = createDefaultTask(TaskTypeId.DjiMotor, '9001', 1) as DjiMotorTask
+    emptyDji.motors.forEach((m) => (m.enabled = false))
+    emptyDji.connectionLostWriteAction = 0x02
+
+    const badDm = createDefaultTask(TaskTypeId.DmMotor, '9001', 2)
+    if (badDm.typeId === TaskTypeId.DmMotor) {
+      badDm.pMax = 0
+    }
+
+    const slave: SlaveInstance = {
+      id: 's-parity',
+      moduleType: 0x03,
+      sn: '9001',
+      latencyPubTopic: '/ecat/sn9001/latency',
+      tasks: [emptyDji, badDm],
+    }
+
+    const compiled = compileTopology(
+      { interfaceName: 'enp2s0', cycleUs: 1000, watchdogTimeoutMs: 20, rtCpu: null },
+      [slave],
+      'rust-full',
+    )
+    expect(compiled.fullYaml).toContain('sdowrite_connection_lost_write_action: !uint8_t 0x02')
+    expect(compiled.hasErrors).toBe(true)
+    expect(compiled.diagnostics.some((d) => d.message.includes('DM Motor 量程参数'))).toBe(true)
+  })
 })

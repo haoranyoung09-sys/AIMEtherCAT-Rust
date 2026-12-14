@@ -155,6 +155,15 @@ pub enum DmMotorCmd {
 }
 
 impl DmMotorCmd {
+    #[inline]
+    pub const fn control_type(&self) -> DmControlType {
+        match self {
+            Self::Mit(_) => DmControlType::Mit,
+            Self::PositionWithSpeedLimit { .. } => DmControlType::PositionWithSpeedLimit,
+            Self::Speed { .. } => DmControlType::Speed,
+        }
+    }
+
     pub fn encode_pdo(
         &self,
         buf: &mut [u8],
@@ -256,6 +265,9 @@ pub struct DamiaoFeedback {
 
 #[inline]
 fn float_to_uint(x: f32, x_min: f32, x_max: f32, bits: u32) -> u32 {
+    if !x.is_finite() || !x_min.is_finite() || !x_max.is_finite() || x_max <= x_min {
+        return 0;
+    }
     let clamped = x.clamp(x_min, x_max);
     let span = x_max - x_min;
     let max_int = ((1u32 << bits) - 1) as f32;

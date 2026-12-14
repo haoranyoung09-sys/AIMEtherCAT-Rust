@@ -17,7 +17,7 @@ use aim_ecat_protocol::config::TopologyConfig;
 use aim_ecat_protocol::devices::damiao::{DamiaoMitCmd, DmControlType, DmMotorCmd};
 use aim_ecat_protocol::devices::dd_motor::{DdMotorCmd, DdMotorGroupCmd};
 use aim_ecat_protocol::devices::dji::{DjiMotorCmd, DjiMotorGroupCmd};
-use aim_ecat_protocol::devices::lk_motor::{LkControlType, LkMotorCmd};
+use aim_ecat_protocol::devices::lk_motor::{LkControlType, LkMotorCmd, LkMotorFeedback};
 use aim_ecat_protocol::devices::{TaskCommand, TaskFeedback, TaskKind};
 use clap::{Parser, Subcommand};
 use tracing::info;
@@ -37,8 +37,8 @@ struct Cli {
     #[arg(short = 'i', long)]
     interface: Option<String>,
 
-    /// Use virtual STM32H750/AX58100 MockBackend instead of real NIC.
-    #[arg(long, default_value_t = true)]
+    /// Use virtual STM32H750/AX58100 MockBackend instead of real NIC (`--mock true|false`).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     mock: bool,
 
     #[command(subcommand)]
@@ -140,7 +140,35 @@ fn format_feedback(fb: &TaskFeedback) -> String {
             m.temp_mos_c,
             m.temp_rotor_c
         ),
-        TaskFeedback::LkMotor(lk) => format!("LK[{lk:?}]"),
+        TaskFeedback::LkMotor(lk) => match lk {
+            LkMotorFeedback::Single(m) => format!(
+                "LK[on={},en={},cur={},spd={},ecd={},T={}C]",
+                m.online, m.enabled, m.current, m.speed, m.encoder, m.temperature
+            ),
+            LkMotorFeedback::Multi(g) => {
+                let parts: Vec<String> = g
+                    .motors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.online != 0)
+                    .map(|(i, m)| {
+                        format!(
+                            "M{}(cur={},spd={},ecd={},T={}C)",
+                            i + 1,
+                            m.current,
+                            m.speed,
+                            m.encoder,
+                            m.temperature
+                        )
+                    })
+                    .collect();
+                if parts.is_empty() {
+                    "LK[offline]".into()
+                } else {
+                    format!("LK[{}]", parts.join(", "))
+                }
+            }
+        },
         TaskFeedback::DdMotor(g) => {
             let parts: Vec<String> = g
                 .motors
@@ -349,6 +377,11 @@ fn main() {
                     eprintln!("Cycle {i} failed: {err}");
                     break;
                 }
+                if i.is_multiple_of(100)
+                    && let Err(err) = master.check_health_and_recover()
+                {
+                    eprintln!("Health check error at cycle {i}: {err}");
+                }
 
                 if i.is_multiple_of(print_stride) {
                     let snap = master.read_snapshot();
@@ -517,7 +550,11 @@ fn main() {
                 }
             };
 
-            let total_cycles = (duration_ms * 1000) / topology.cycle_us.max(1);
+            let total_cycles = if duration_ms == 0 {
+                0
+            } else {
+                ((duration_ms * 1000) / topology.cycle_us.max(1)).max(1)
+            };
             info!(
                 slave,
                 task,

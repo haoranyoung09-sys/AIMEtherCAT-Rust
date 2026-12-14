@@ -26,13 +26,14 @@ A Rust EtherCAT master, protocol stack, and diagnostic toolchain aligned with th
 | [`crates/aim-ecat-protocol`](crates/aim-ecat-protocol) | **L0 Protocol** | `#![no_std]` wire PDO layouts (`UniversalRxPdo`/`UniversalTxPdo`, `ArgTransferFrame`), little-endian I/O (`f16`), all 14 task codecs & SDO serializers, plus `std` TaskEditor YAML parser & validator. |
 | [`crates/aim-ecat-master`](crates/aim-ecat-master) | **L1 Master** | `DeviceRegistry`, `AimUniversalModule` handshake/recovery state machine, `EcatMaster` cyclic coordinator, `TransportBackend` + `MockBackend` firmware simulator, `Watchdog`, `DoubleBuffer`, `RtConfig`, `JitterStats`, and `LatencyStats`. |
 | [`apps/ecat-cli`](apps/ecat-cli) | **CLI Tool** | `validate`, `dump-sdo`, `scan`, `monitor`, and `jog` commands for TaskEditor configs and bring-up testing. |
-| [`apps/task-editor`](apps/task-editor) | **Web Configurator** | Lightweight Vue 3 + TypeScript 3-pane EtherCAT topology workbench with interactive PDO byte rulers, live SDO hex inspection, and bidirectional YAML import/export. |
+| [`apps/task-editor`](apps/task-editor) | **Web Configurator** | Lightweight Vue 3 + TypeScript two-tab EtherCAT topology workbench with interactive PDO byte rulers, live SDO hex inspection, conflict diagnostics, and bidirectional YAML import/export. |
 
 ### Configs & Documentation
 
+- [`docs/USER_GUIDE_zh.md`](docs/USER_GUIDE_zh.md) — **Hands-on Operational Tutorial (简体中文)** covering setup, Web TaskEditor workflow, `ecat-cli` walkthroughs, YAML authoring, Rust integration, and FAQ
+- [`docs/ax58100_pdo_map.md`](docs/ax58100_pdo_map.md) — Complete AIMEtherCAT SDO/PDO handshake and 14-task byte mapping reference
 - [`configs/topology/ax58100_bench.yaml`](configs/topology/ax58100_bench.yaml) — Single H750 Universal bench config (DJI Motor + HIPNUC IMU + DJI RC)
 - [`configs/topology/robot_full_example.yaml`](configs/topology/robot_full_example.yaml) — Multi-task Large PDO (`0x04`) robot config (DJI RC + DM MIT + LK Broadcast + SuperCap + HIPNUC IMU)
-- [`docs/ax58100_pdo_map.md`](docs/ax58100_pdo_map.md) — Complete AIMEtherCAT SDO/PDO handshake and 14-task byte mapping reference
 
 ---
 

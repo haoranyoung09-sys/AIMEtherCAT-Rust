@@ -305,6 +305,9 @@ impl TaskKind {
     }
 
     /// Encode a typed command into `master_to_slave_buf` at `pdowrite_offset`.
+    ///
+    /// Enforces strict mode/channel compatibility against the task's configured PDO slice
+    /// so mismatched command variants can never overwrite adjacent tasks in the RxPDO buffer.
     pub fn encode_command(
         &self,
         cmd: &TaskCommand,
@@ -315,14 +318,37 @@ impl TaskKind {
             (Self::DjiMotor(cfg), TaskCommand::DjiMotor(c)) => {
                 c.encode_pdo(buf, offset, cfg.enabled_mask())
             }
-            (Self::DmMotor(cfg), TaskCommand::DmMotor(c)) => c.encode_pdo(buf, offset, &cfg.limits),
-            (Self::LkMotor(_), TaskCommand::LkMotor(c)) => c.encode_pdo(buf, offset),
+            (Self::DmMotor(cfg), TaskCommand::DmMotor(c)) => {
+                if c.control_type() != cfg.control_type {
+                    return Err(PdoError::InvalidParameter(
+                        "DM motor command control_type does not match task config",
+                    ));
+                }
+                c.encode_pdo(buf, offset, &cfg.limits)
+            }
+            (Self::LkMotor(cfg), TaskCommand::LkMotor(c)) => {
+                if c.control_type() != cfg.control_type {
+                    return Err(PdoError::InvalidParameter(
+                        "LK motor command control_type does not match task config",
+                    ));
+                }
+                c.encode_pdo(buf, offset)
+            }
             (Self::DdMotor(cfg), TaskCommand::DdMotor(c)) => {
                 c.encode_pdo(buf, offset, cfg.enabled_mask())
             }
             (Self::Dshot(_), TaskCommand::Dshot(c)) => c.encode_pdo(buf, offset),
             (Self::OnBoardPwm(_), TaskCommand::OnBoardPwm(c)) => c.encode_pdo(buf, offset),
-            (Self::ExternalPwm(_), TaskCommand::ExternalPwm(c)) => c.encode_pdo(buf, offset),
+            (Self::ExternalPwm(cfg), TaskCommand::ExternalPwm(c)) => {
+                if c.channel_num > cfg.channel_num
+                    || usize::from(cfg.channel_num) > pwm::MAX_EXTERNAL_PWM_CHANNELS
+                {
+                    return Err(PdoError::InvalidParameter(
+                        "ExternalPwm command channel_num exceeds configured channels",
+                    ));
+                }
+                c.encode_pdo(buf, offset)
+            }
             (Self::SuperCap(_), TaskCommand::SuperCap(c)) => c.encode_pdo(buf, offset),
             _ => Err(PdoError::InvalidParameter("task command variant does not match task kind")),
         }

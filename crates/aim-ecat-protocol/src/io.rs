@@ -217,28 +217,42 @@ pub fn f32_to_f16_bits(val: f32) -> u16 {
     let frac = bits & 0x007F_FFFF;
 
     if exp == 255 {
-        // Inf or NaN
+        // Inf or NaN (preserve quiet NaN payload)
         let f16_frac = if frac != 0 { 0x0200 | ((frac >> 13) as u16) } else { 0 };
         return sign | 0x7C00 | f16_frac;
+    }
+
+    if exp == 0 {
+        // Zero or f32 subnormal -> signed zero in binary16
+        return sign;
     }
 
     let unbiased = exp - 127;
     if unbiased > 15 {
         return sign | 0x7C00; // Overflow -> Inf
     }
-    if unbiased < -24 {
-        return sign; // Underflow -> 0
+    if unbiased < -25 {
+        return sign; // Underflow -> signed zero
     }
     if unbiased < -14 {
-        // Subnormal
-        let shift = (-14 - unbiased) as u32;
-        let mant = (frac | 0x0080_0000) >> (shift + 13);
-        return sign | (mant as u16);
+        // Subnormal binary16 with round-to-nearest-even (shift in 14..=24)
+        let shift = (-14 - unbiased) as u32 + 13;
+        let mant = frac | 0x0080_0000;
+        let sub_mant = mant >> shift;
+        let half = 1u32 << (shift - 1);
+        let rem = mant & ((1u32 << shift) - 1);
+        let round_up = rem > half || (rem == half && (sub_mant & 1) == 1);
+        let rounded = sub_mant + u32::from(round_up);
+        return sign | (rounded as u16);
     }
 
-    let f16_exp = ((unbiased + 15) as u16) << 10;
-    let f16_frac = (frac >> 13) as u16;
-    sign | f16_exp | f16_frac
+    // Normal binary16 with round-to-nearest-even (may carry into exponent or Inf)
+    let f16_exp = ((unbiased + 15) as u32) << 10;
+    let f16_frac = frac >> 13;
+    let rem = frac & 0x1FFF;
+    let round_up = rem > 0x1000 || (rem == 0x1000 && (f16_frac & 1) == 1);
+    let rounded = (f16_exp | f16_frac) + u32::from(round_up);
+    sign | (rounded as u16)
 }
 
 #[cfg(test)]
@@ -256,6 +270,22 @@ mod tests {
         assert_eq!(f16_bits_to_f32(0x3C00), 1.0);
         // 273.15 K (~300 K) test
         let k = f32_to_f16_bits(298.15);
-        assert!((f16_bits_to_f32(k) - 298.15).abs() < 0.5);
+        assert!((f16_bits_to_f32(k) - 298.15).abs() < 0.2);
+    }
+
+    #[test]
+    fn f16_round_to_nearest_even_edges() {
+        // Halfway between 1.0 (0x3C00, even) and 1.0 + 2^-10 (0x3C01, odd) -> ties to even (0x3C00)
+        assert_eq!(f32_to_f16_bits(1.0 + 2f32.powi(-11)), 0x3C00);
+        // Halfway between 1.0 + 2^-10 (0x3C01, odd) and 1.0 + 2^-9 (0x3C02, even) -> ties to even (0x3C02)
+        assert_eq!(f32_to_f16_bits(1.0 + 2f32.powi(-10) + 2f32.powi(-11)), 0x3C02);
+        // Max finite f16 is 65504.0 (0x7BFF); 65520.0 rounds up to +Inf (0x7C00)
+        assert_eq!(f32_to_f16_bits(65504.0), 0x7BFF);
+        assert_eq!(f32_to_f16_bits(65520.0), 0x7C00);
+        // Smallest positive subnormal 2^-24 (0x0001)
+        assert_eq!(f32_to_f16_bits(2f32.powi(-24)), 0x0001);
+        assert_eq!(f16_bits_to_f32(0x0001), 2f32.powi(-24));
+        // Negative zero preserved
+        assert_eq!(f32_to_f16_bits(-0.0), 0x8000);
     }
 }

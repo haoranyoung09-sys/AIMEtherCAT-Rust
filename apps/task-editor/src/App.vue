@@ -99,21 +99,31 @@ function loadPersistedState() {
 
 loadPersistedState()
 
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+function persistStateNow() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        settings,
+        slaves: slaves.value,
+        exportMode: exportMode.value,
+      }),
+    )
+  } catch {
+    // ignore quota errors
+  }
+}
+
 watch(
   [settings, slaves, exportMode],
   () => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          settings,
-          slaves: slaves.value,
-          exportMode: exportMode.value,
-        }),
-      )
-    } catch {
-      // ignore quota errors
-    }
+    if (saveTimer !== null) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      persistStateNow()
+    }, 250)
   },
   { deep: true },
 )
@@ -206,8 +216,17 @@ function addModule(moduleType: ModuleTypeCode) {
 function cloneSlave(slave: SlaveInstance) {
   const copy: SlaveInstance = JSON.parse(JSON.stringify(slave))
   copy.id = generateUid('slave')
+  const used = new Set(slaves.value.map((s) => s.sn.trim()))
   const numSn = Number(slave.sn)
-  copy.sn = Number.isFinite(numSn) && slave.sn.trim() !== '' ? String(numSn + 1) : `${slave.sn}_2`
+  if (Number.isInteger(numSn) && numSn >= 0 && slave.sn.trim() !== '') {
+    let candidate = numSn + 1
+    while (used.has(String(candidate))) candidate++
+    copy.sn = String(candidate)
+  } else {
+    let suffix = 2
+    while (used.has(`${slave.sn}_${suffix}`)) suffix++
+    copy.sn = `${slave.sn}_${suffix}`
+  }
   if (copy.latencyPubTopic) {
     copy.latencyPubTopic = `/ecat/sn${copy.sn}/latency`
   }
@@ -427,6 +446,11 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+    persistStateNow()
+  }
   window.removeEventListener('click', onGlobalClick)
   window.removeEventListener('keydown', onGlobalKeydown)
   window.removeEventListener('dragenter', onWindowDragEnter)

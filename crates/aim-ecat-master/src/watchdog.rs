@@ -1,6 +1,6 @@
 //! Communication watchdog & automatic zero-torque e-stop safety layer.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Current watchdog status.
@@ -17,38 +17,48 @@ impl WatchdogState {
     }
 }
 
-/// Thread-safe heartbeat watchdog for master <-> controller liveness monitoring.
+/// Lock-free heartbeat watchdog for master <-> controller liveness monitoring.
+///
+/// Stores the last kick timestamp as monotonic nanoseconds relative to `origin`
+/// in an `AtomicU64`, preventing priority inversion between the real-time
+/// EtherCAT cyclic thread and higher-level control threads.
 pub struct Watchdog {
-    timeout: Duration,
-    last_kick: Mutex<Instant>,
+    origin: Instant,
+    timeout_ns: u64,
+    last_kick_ns: AtomicU64,
 }
 
 impl Watchdog {
     pub fn new(timeout: Duration) -> Self {
+        let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
         Self {
-            timeout,
-            last_kick: Mutex::new(Instant::now()),
+            origin: Instant::now(),
+            timeout_ns,
+            last_kick_ns: AtomicU64::new(0),
         }
+    }
+
+    #[inline]
+    fn to_rel_ns(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.origin).as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// Refresh the watchdog timer (called when valid control commands arrive).
+    #[inline]
     pub fn kick(&self, now: Instant) {
-        if let Ok(mut guard) = self.last_kick.lock() {
-            *guard = now;
-        }
+        let ns = self.to_rel_ns(now);
+        self.last_kick_ns.fetch_max(ns, Ordering::Release);
     }
 
     /// Check whether the watchdog has timed out.
+    #[inline]
     pub fn check(&self, now: Instant) -> WatchdogState {
-        match self.last_kick.lock() {
-            Ok(guard) => {
-                if now.saturating_duration_since(*guard) > self.timeout {
-                    WatchdogState::Tripped
-                } else {
-                    WatchdogState::Healthy
-                }
-            }
-            Err(_) => WatchdogState::Tripped,
+        let now_ns = self.to_rel_ns(now);
+        let last_ns = self.last_kick_ns.load(Ordering::Acquire);
+        if now_ns.saturating_sub(last_ns) > self.timeout_ns {
+            WatchdogState::Tripped
+        } else {
+            WatchdogState::Healthy
         }
     }
 }

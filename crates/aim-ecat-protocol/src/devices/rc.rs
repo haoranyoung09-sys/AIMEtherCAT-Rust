@@ -276,7 +276,10 @@ impl Vt13RcFrame {
     pub const PDO_SIZE: usize = 18;
 
     pub fn decode_pdo(buf: &[u8], offset: usize) -> Result<Self, PdoError> {
-        let end = offset + Self::PDO_SIZE;
+        let end = offset.checked_add(Self::PDO_SIZE).ok_or(PdoError::BufferTooShort {
+            expected: usize::MAX,
+            actual: buf.len(),
+        })?;
         if buf.len() < end {
             return Err(PdoError::BufferTooShort {
                 expected: end,
@@ -314,6 +317,54 @@ impl Vt13RcFrame {
             key_bits: u16::from_le_bytes([b[15], b[16]]),
             online: true,
         })
+    }
+
+    /// Encode into 18-byte AIMEtherCAT packed TxPDO (useful for simulation and tests).
+    pub fn encode_pdo(&self, buf: &mut [u8], offset: usize) -> Result<usize, PdoError> {
+        let end = offset.checked_add(Self::PDO_SIZE).ok_or(PdoError::BufferTooShort {
+            expected: usize::MAX,
+            actual: buf.len(),
+        })?;
+        if buf.len() < end {
+            return Err(PdoError::BufferTooShort {
+                expected: end,
+                actual: buf.len(),
+            });
+        }
+        let b = &mut buf[offset..end];
+        b.fill(0);
+        if !self.online {
+            return Ok(Self::PDO_SIZE);
+        }
+
+        let to_raw = |v: f32| -> u16 { ((v.clamp(-1.0, 1.0) * 660.0 + 1024.0) as u16) & 0x07FF };
+        let ch0 = to_raw(self.right_x);
+        let ch1 = to_raw(self.right_y);
+        let ch2 = to_raw(self.left_x);
+        let ch3 = to_raw(self.left_y);
+        let dial = to_raw(self.dial);
+
+        b[0] = (ch0 & 0xFF) as u8;
+        b[1] = ((ch0 >> 8) | ((ch1 & 0x1F) << 3)) as u8;
+        b[2] = ((ch1 >> 5) | ((ch2 & 0x03) << 6)) as u8;
+        b[3] = ((ch2 >> 2) & 0xFF) as u8;
+        b[4] = ((ch2 >> 10) | ((ch3 & 0x7F) << 1)) as u8;
+        b[5] = ((ch3 >> 7) as u8 & 0x0F)
+            | ((self.gear_switching & 0x03) << 4)
+            | ((self.pause_button & 0x01) << 6)
+            | ((self.left_custom_button & 0x01) << 7);
+        b[6] = (self.right_custom_button & 0x01) | (((dial & 0x7F) as u8) << 1);
+        b[7] = ((dial >> 7) as u8 & 0x0F) | ((self.trigger_button & 0x01) << 4);
+
+        b[8..10].copy_from_slice(&self.mouse_x.to_le_bytes());
+        b[10..12].copy_from_slice(&self.mouse_y.to_le_bytes());
+        b[12..14].copy_from_slice(&self.mouse_z.to_le_bytes());
+        b[14] = (self.mouse_left_clicked & 0x03)
+            | ((self.mouse_mid_clicked & 0x03) << 2)
+            | ((self.mouse_right_clicked & 0x03) << 4);
+        b[15..17].copy_from_slice(&self.key_bits.to_le_bytes());
+        b[17] = 1;
+        Ok(Self::PDO_SIZE)
     }
 }
 
@@ -370,5 +421,48 @@ mod tests {
         assert_eq!(rc.encode_pdo(&mut buf, 0).unwrap(), 24);
         let dec = SbusRcFrame::decode_pdo(&buf, 0).unwrap();
         assert_eq!(dec, rc);
+    }
+
+    #[test]
+    fn vt13_rc_roundtrip() {
+        let rc = Vt13RcFrame {
+            right_x: -0.5,
+            right_y: 0.75,
+            left_x: 0.25,
+            left_y: -1.0,
+            dial: 0.5,
+            gear_switching: 2,
+            pause_button: 1,
+            left_custom_button: 0,
+            right_custom_button: 1,
+            trigger_button: 1,
+            mouse_x: -30,
+            mouse_y: 80,
+            mouse_z: -5,
+            mouse_left_clicked: 1,
+            mouse_mid_clicked: 0,
+            mouse_right_clicked: 1,
+            key_bits: 0x00A5,
+            online: true,
+        };
+        let mut buf = [0u8; 80];
+        assert_eq!(rc.encode_pdo(&mut buf, 4).unwrap(), 18);
+        let dec = Vt13RcFrame::decode_pdo(&buf, 4).unwrap();
+        assert!(dec.online);
+        assert!((dec.right_x - (-0.5)).abs() < 0.01);
+        assert!((dec.right_y - 0.75).abs() < 0.01);
+        assert!((dec.left_x - 0.25).abs() < 0.01);
+        assert!((dec.left_y - (-1.0)).abs() < 0.01);
+        assert!((dec.dial - 0.5).abs() < 0.01);
+        assert_eq!(dec.gear_switching, 2);
+        assert_eq!(dec.pause_button, 1);
+        assert_eq!(dec.right_custom_button, 1);
+        assert_eq!(dec.trigger_button, 1);
+        assert_eq!(dec.mouse_x, -30);
+        assert_eq!(dec.mouse_y, 80);
+        assert_eq!(dec.mouse_z, -5);
+        assert_eq!(dec.mouse_left_clicked, 1);
+        assert_eq!(dec.mouse_right_clicked, 1);
+        assert_eq!(dec.key_bits, 0x00A5);
     }
 }

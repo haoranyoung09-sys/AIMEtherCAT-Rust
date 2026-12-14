@@ -9,7 +9,7 @@ use aim_ecat_protocol::devices::imu::ImuFrame;
 use aim_ecat_protocol::devices::lk_motor::{
     LkMotorCmd, LkMultiFeedback, LkSingleFeedback,
 };
-use aim_ecat_protocol::devices::rc::{DjiRcFrame, RcSwitch, SbusRcFrame};
+use aim_ecat_protocol::devices::rc::{DjiRcFrame, RcSwitch, SbusRcFrame, Vt13RcFrame};
 use aim_ecat_protocol::devices::sensors::{
     CanPmuFrame, Ms5837Frame, SuperCapCmd, SuperCapFeedback, SuperCapState,
 };
@@ -72,6 +72,37 @@ pub trait TransportBackend: Send {
     fn expected_wkc(&self) -> u16;
 }
 
+/// Simulated plant physics state separated from `config` so `simulate_tasks`
+/// runs with zero heap allocations per 1 kHz cycle.
+#[derive(Debug, Clone)]
+struct MockPhysicsState {
+    tick: u64,
+    dji_ecd: [f32; 4],
+    dji_rpm: [f32; 4],
+    dm_pos: f32,
+    dm_vel: f32,
+    lk_ecd: [f32; 4],
+    lk_spd: [f32; 4],
+    dd_ecd: [f32; 4],
+    dd_rpm: [f32; 4],
+}
+
+impl Default for MockPhysicsState {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            dji_ecd: [2048.0; 4],
+            dji_rpm: [0.0; 4],
+            dm_pos: 0.0,
+            dm_vel: 0.0,
+            lk_ecd: [1000.0; 4],
+            lk_spd: [0.0; 4],
+            dd_ecd: [512.0; 4],
+            dd_rpm: [0.0; 4],
+        }
+    }
+}
+
 /// Virtual STM32H750 + AX58100 / HPM6E80 Universal Module firmware simulator.
 ///
 /// Faithfully simulates:
@@ -98,15 +129,7 @@ pub struct MockUniversalSlave {
 
     // Simulated task physics
     config: Option<SlaveModuleConfig>,
-    tick: u64,
-    dji_ecd: [f32; 4],
-    dji_rpm: [f32; 4],
-    dm_pos: f32,
-    dm_vel: f32,
-    lk_ecd: [f32; 4],
-    lk_spd: [f32; 4],
-    dd_ecd: [f32; 4],
-    dd_rpm: [f32; 4],
+    physics: MockPhysicsState,
 }
 
 impl MockUniversalSlave {
@@ -125,15 +148,7 @@ impl MockUniversalSlave {
             slave_status: slave_status::INITIALIZING,
             echo_frame: ArgTransferFrame::default(),
             config: Some(cfg.clone()),
-            tick: 0,
-            dji_ecd: [2048.0; 4],
-            dji_rpm: [0.0; 4],
-            dm_pos: 0.0,
-            dm_vel: 0.0,
-            lk_ecd: [1000.0; 4],
-            lk_spd: [0.0; 4],
-            dd_ecd: [512.0; 4],
-            dd_rpm: [0.0; 4],
+            physics: MockPhysicsState::default(),
         }
     }
 
@@ -188,18 +203,21 @@ impl MockUniversalSlave {
         // Phase 3: Normal OP -> echo master_status for RTT measurement & simulate tasks
         if m_status >= master_status::READY {
             self.slave_status = m_status;
-            self.tick = self.tick.wrapping_add(1);
-            self.simulate_tasks(m_payload, s_payload);
+            self.physics.tick = self.physics.tick.wrapping_add(1);
+            if let Some(cfg) = &self.config {
+                Self::simulate_tasks(&mut self.physics, cfg, m_payload, s_payload);
+            }
         }
 
         input[0] = self.slave_status;
     }
 
-    fn simulate_tasks(&mut self, rx: &[u8], tx: &mut [u8]) {
-        let Some(cfg) = self.config.clone() else {
-            return;
-        };
-
+    fn simulate_tasks(
+        phys: &mut MockPhysicsState,
+        cfg: &SlaveModuleConfig,
+        rx: &[u8],
+        tx: &mut [u8],
+    ) {
         for task in &cfg.tasks {
             let roff = usize::from(task.pdoread_offset);
             let woff = usize::from(task.pdowrite_offset);
@@ -217,13 +235,13 @@ impl MockUniversalSlave {
                             } else {
                                 0.0
                             };
-                            self.dji_rpm[i] += (target_rpm - self.dji_rpm[i]) * 0.15;
-                            let delta_ecd = (self.dji_rpm[i] / 60.0) * 8192.0 * 0.001;
-                            self.dji_ecd[i] = (self.dji_ecd[i] + delta_ecd).rem_euclid(8192.0);
+                            phys.dji_rpm[i] += (target_rpm - phys.dji_rpm[i]) * 0.15;
+                            let delta_ecd = (phys.dji_rpm[i] / 60.0) * 8192.0 * 0.001;
+                            phys.dji_ecd[i] = (phys.dji_ecd[i] + delta_ecd).rem_euclid(8192.0);
 
                             fb.motors[i].online = 1;
-                            fb.motors[i].ecd = self.dji_ecd[i] as u16;
-                            fb.motors[i].rpm = self.dji_rpm[i] as i16;
+                            fb.motors[i].ecd = phys.dji_ecd[i] as u16;
+                            fb.motors[i].rpm = phys.dji_rpm[i] as i16;
                             fb.motors[i].current = if cmd.motors[i].enable != 0 {
                                 cmd.motors[i].cmd
                             } else {
@@ -239,8 +257,8 @@ impl MockUniversalSlave {
                     if let Ok(cmd) = DmMotorCmd::decode_pdo(rx, woff, c.control_type, &c.limits) {
                         let (enabled, target_vel, torque) = match cmd {
                             DmMotorCmd::Mit(m) => {
-                                let t = m.kp * (m.pos_rad - self.dm_pos)
-                                    + m.kd * (m.vel_rad_s - self.dm_vel)
+                                let t = m.kp * (m.pos_rad - phys.dm_pos)
+                                    + m.kd * (m.vel_rad_s - phys.dm_vel)
                                     + m.torque_nm;
                                 (m.enable != 0, m.vel_rad_s + t * 0.05, t)
                             }
@@ -249,18 +267,18 @@ impl MockUniversalSlave {
                                 position,
                                 speed,
                             } => {
-                                let err = position - self.dm_pos;
+                                let err = position - phys.dm_pos;
                                 let v = err.clamp(-speed.abs(), speed.abs());
                                 (enable != 0, v, err * 0.2)
                             }
                             DmMotorCmd::Speed { enable, speed } => (enable != 0, speed, speed * 0.1),
                         };
                         if enabled {
-                            self.dm_vel += (target_vel - self.dm_vel) * 0.2;
-                            self.dm_pos = (self.dm_pos + self.dm_vel * 0.001)
+                            phys.dm_vel += (target_vel - phys.dm_vel) * 0.2;
+                            phys.dm_pos = (phys.dm_pos + phys.dm_vel * 0.001)
                                 .clamp(-c.limits.p_max, c.limits.p_max);
                         } else {
-                            self.dm_vel *= 0.9;
+                            phys.dm_vel *= 0.9;
                         }
                         let fb = DamiaoFeedback {
                             motor_id: (c.can_id & 0x0F) as u8,
@@ -270,8 +288,8 @@ impl MockUniversalSlave {
                                 DmMotorState::Disabled
                             },
                             online: 1,
-                            pos_rad: self.dm_pos,
-                            vel_rad_s: self.dm_vel,
+                            pos_rad: phys.dm_pos,
+                            vel_rad_s: phys.dm_vel,
                             torque_nm: if enabled {
                                 torque.clamp(-c.limits.t_max, c.limits.t_max)
                             } else {
@@ -292,13 +310,13 @@ impl MockUniversalSlave {
                             };
                             let mut fb = LkMultiFeedback::default();
                             for (i, &cur) in currents.iter().enumerate() {
-                                self.lk_spd[i] += (cur as f32 * 0.4 - self.lk_spd[i]) * 0.15;
-                                self.lk_ecd[i] =
-                                    (self.lk_ecd[i] + self.lk_spd[i] * 0.05).rem_euclid(65536.0);
+                                phys.lk_spd[i] += (cur as f32 * 0.4 - phys.lk_spd[i]) * 0.15;
+                                phys.lk_ecd[i] =
+                                    (phys.lk_ecd[i] + phys.lk_spd[i] * 0.05).rem_euclid(65536.0);
                                 fb.motors[i].online = 1;
                                 fb.motors[i].current = cur;
-                                fb.motors[i].speed = self.lk_spd[i] as i16;
-                                fb.motors[i].encoder = self.lk_ecd[i] as u16;
+                                fb.motors[i].speed = phys.lk_spd[i] as i16;
+                                fb.motors[i].encoder = phys.lk_ecd[i] as u16;
                                 fb.motors[i].temperature = 35;
                             }
                             let _ = fb.encode_pdo(tx, roff);
@@ -320,15 +338,15 @@ impl MockUniversalSlave {
                                 LkMotorCmd::BroadcastCurrent { .. } => (0, 0),
                             };
                             let target = if en != 0 { cur as f32 * 0.4 } else { 0.0 };
-                            self.lk_spd[0] += (target - self.lk_spd[0]) * 0.15;
-                            self.lk_ecd[0] =
-                                (self.lk_ecd[0] + self.lk_spd[0] * 0.05).rem_euclid(65536.0);
+                            phys.lk_spd[0] += (target - phys.lk_spd[0]) * 0.15;
+                            phys.lk_ecd[0] =
+                                (phys.lk_ecd[0] + phys.lk_spd[0] * 0.05).rem_euclid(65536.0);
                             let fb = LkSingleFeedback {
                                 online: 1,
                                 enabled: u8::from(en != 0),
                                 current: if en != 0 { cur } else { 0 },
-                                speed: self.lk_spd[0] as i16,
-                                encoder: self.lk_ecd[0] as u16,
+                                speed: phys.lk_spd[0] as i16,
+                                encoder: phys.lk_ecd[0] as u16,
                                 temperature: 35,
                             };
                             let _ = fb.encode_pdo(tx, roff);
@@ -348,12 +366,12 @@ impl MockUniversalSlave {
                             } else {
                                 0.0
                             };
-                            self.dd_rpm[i] += (target - self.dd_rpm[i]) * 0.15;
-                            self.dd_ecd[i] =
-                                (self.dd_ecd[i] + self.dd_rpm[i] * 0.1).rem_euclid(32768.0);
+                            phys.dd_rpm[i] += (target - phys.dd_rpm[i]) * 0.15;
+                            phys.dd_ecd[i] =
+                                (phys.dd_ecd[i] + phys.dd_rpm[i] * 0.1).rem_euclid(32768.0);
                             fb.motors[i].online = 1;
-                            fb.motors[i].ecd = self.dd_ecd[i] as u16;
-                            fb.motors[i].rpm = self.dd_rpm[i] as i16;
+                            fb.motors[i].ecd = phys.dd_ecd[i] as u16;
+                            fb.motors[i].rpm = phys.dd_rpm[i] as i16;
                             fb.motors[i].current = if cmd.motors[i].enable != 0 {
                                 cmd.motors[i].cmd
                             } else {
@@ -368,7 +386,7 @@ impl MockUniversalSlave {
                     let imu = ImuFrame {
                         quat: [1.0, 0.0, 0.0, 0.0],
                         accel: [0.0, 0.0, 9.81],
-                        gyro: [0.001 * ((self.tick % 10) as f32 - 5.0), 0.0, 0.0],
+                        gyro: [0.001 * ((phys.tick % 10) as f32 - 5.0), 0.0, 0.0],
                     };
                     let _ = imu.encode_pdo(tx, roff);
                 }
@@ -390,10 +408,12 @@ impl MockUniversalSlave {
                     let _ = rc.encode_pdo(tx, roff);
                 }
                 TaskKind::Vt13Rc => {
-                    // Mark VT13 online byte (byte 17)
-                    if tx.len() >= roff + 18 {
-                        tx[roff + 17] = 1;
-                    }
+                    let rc = Vt13RcFrame {
+                        gear_switching: 1,
+                        online: true,
+                        ..Default::default()
+                    };
+                    let _ = rc.encode_pdo(tx, roff);
                 }
                 TaskKind::SuperCap(_) => {
                     let cmd = SuperCapCmd::decode_pdo(rx, woff).unwrap_or_default();

@@ -37,6 +37,15 @@ impl<T: Clone> DoubleBuffer<T> {
             .expect("double buffer lock poisoned")
             .clone()
     }
+
+    /// Inspect the latest published snapshot in-place without cloning.
+    pub fn read_with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let idx = self.active.load(Ordering::Acquire);
+        let guard = self.slots[idx]
+            .read()
+            .expect("double buffer lock poisoned");
+        f(&guard)
+    }
 }
 
 #[cfg(test)]

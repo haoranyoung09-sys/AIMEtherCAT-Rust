@@ -213,6 +213,24 @@ pub enum LkMotorCmd {
 }
 
 impl LkMotorCmd {
+    #[inline]
+    pub const fn control_type(&self) -> LkControlType {
+        match self {
+            Self::OpenloopCurrent { .. } => LkControlType::OpenloopCurrent,
+            Self::Torque { .. } => LkControlType::Torque,
+            Self::SpeedWithTorqueLimit { .. } => LkControlType::SpeedWithTorqueLimit,
+            Self::MultiRoundPosition { .. } => LkControlType::MultiRoundPosition,
+            Self::MultiRoundPositionWithSpeedLimit { .. } => {
+                LkControlType::MultiRoundPositionWithSpeedLimit
+            }
+            Self::SingleRoundPosition { .. } => LkControlType::SingleRoundPosition,
+            Self::SingleRoundPositionWithSpeedLimit { .. } => {
+                LkControlType::SingleRoundPositionWithSpeedLimit
+            }
+            Self::BroadcastCurrent { .. } => LkControlType::BroadcastCurrent,
+        }
+    }
+
     pub fn encode_pdo(&self, buf: &mut [u8], offset: usize) -> Result<usize, PdoError> {
         let mut w = ByteWriter::with_offset(buf, offset);
         match *self {

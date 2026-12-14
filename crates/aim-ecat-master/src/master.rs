@@ -87,6 +87,7 @@ pub struct EcatMaster<B: TransportBackend> {
     raw_outputs: Vec<Vec<u8>>,
     raw_inputs: Vec<Vec<u8>>,
     watchdog: Watchdog,
+    watchdog_was_tripped: bool,
     jitter: JitterStats,
     snapshot_store: DoubleBuffer<BusSnapshot>,
 }
@@ -116,6 +117,7 @@ impl<B: TransportBackend> EcatMaster<B> {
             raw_outputs: Vec::new(),
             raw_inputs: Vec::new(),
             watchdog: Watchdog::new(wd_timeout),
+            watchdog_was_tripped: false,
             jitter: JitterStats::new(cycle_period),
             snapshot_store: DoubleBuffer::new(BusSnapshot::default()),
         }
@@ -199,6 +201,7 @@ impl<B: TransportBackend> EcatMaster<B> {
         self.backend.request_state(0, EcatState::Op)?;
         self.state = EcatState::Op;
         self.all_ready_logged = false;
+        self.watchdog_was_tripped = false;
         self.jitter = JitterStats::new(Duration::from_micros(self.topology.cycle_us));
         self.watchdog.kick(Instant::now());
         self.publish_snapshot();
@@ -259,6 +262,11 @@ impl<B: TransportBackend> EcatMaster<B> {
         self.snapshot_store.read()
     }
 
+    /// Inspect the latest double-buffered bus snapshot without cloning it.
+    pub fn read_snapshot_with<R>(&self, f: impl FnOnce(&BusSnapshot) -> R) -> R {
+        self.snapshot_store.read_with(f)
+    }
+
     /// Execute one deterministic EtherCAT cycle:
     /// 1. Exchange raw PDO frames with transport backend (`WKC`)
     /// 2. Feed received TxPDO bytes into each slave state machine
@@ -296,10 +304,14 @@ impl<B: TransportBackend> EcatMaster<B> {
             );
         }
 
-        // 3. Enforce watchdog safe outputs if control thread stalled
+        // 3. Enforce watchdog safe outputs if control thread stalled (edge-triggered logging)
         let wd_tripped = self.watchdog.check(now).is_tripped();
-        if wd_tripped {
+        if wd_tripped && !self.watchdog_was_tripped {
+            self.watchdog_was_tripped = true;
             warn!("Watchdog tripped! Overriding all slaves with safe init outputs.");
+        } else if !wd_tripped && self.watchdog_was_tripped {
+            self.watchdog_was_tripped = false;
+            info!("Watchdog heartbeat restored; resuming normal slave outputs.");
         }
 
         // 4. Transfer slave outputs back into raw EtherCAT TX buffers
@@ -335,7 +347,7 @@ impl<B: TransportBackend> EcatMaster<B> {
 
             match al {
                 EcatState::None => {
-                    if slave.is_ready() {
+                    if !slave.is_connection_lost_handled() && (slave.is_ready() || slave.is_configured()) {
                         error!(slave_idx = idx, sn = slave.sn(), "Slave connection lost");
                         slave.reset_state();
                         slave.on_connection_lost();

@@ -29,7 +29,7 @@ const totalScale = computed(() => Math.max(props.limit, props.used, 1))
 const pct = computed(() => Math.round((props.used / Math.max(props.limit, 1)) * 100))
 
 const ticks = computed(() => {
-  const step = props.limit > 80 ? 16 : 16
+  const step = 16
   const list: number[] = []
   for (let b = 0; b <= props.limit; b += step) {
     list.push(b)

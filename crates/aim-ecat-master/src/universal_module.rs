@@ -87,7 +87,12 @@ pub struct AimUniversalModule {
     // Telemetry & RTT latency tracking
     last_latency_send_time: Option<Instant>,
     latency_stats: LatencyStats,
+    /// Pre-allocated feedback slots (one per readable task) updated in-place on 1 kHz cycles.
     latest_feedback: Vec<TaskSnapshot>,
+    /// Indices into `config.tasks` corresponding 1:1 with `latest_feedback`.
+    readable_task_indices: Vec<usize>,
+    /// Tracks whether `on_connection_lost` has already been applied for the current disconnect.
+    connection_lost_handled: bool,
     reconnected_times: u32,
 }
 
@@ -115,6 +120,8 @@ impl AimUniversalModule {
             last_latency_send_time: None,
             latency_stats: LatencyStats::new(),
             latest_feedback: Vec::new(),
+            readable_task_indices: Vec::new(),
+            connection_lost_handled: false,
             reconnected_times: 0,
         }
     }
@@ -269,7 +276,6 @@ impl AimUniversalModule {
         )?;
 
         self.arg_buf = compiled;
-        self.config = Some(slave_cfg);
         self.sending_arg_buf_idx = 1;
         self.is_arg_sent = sdo_len == 0;
         self.master_status = if sdo_len == 0 {
@@ -277,6 +283,26 @@ impl AimUniversalModule {
         } else {
             master_status::SENDING_ARGUMENTS
         };
+
+        // Pre-allocate feedback slots on first boot (or when config changes) to avoid
+        // heap allocations inside the 1 kHz cyclic `process_pdo` hot path.
+        if old_sn == 0 || self.readable_task_indices.is_empty() {
+            self.readable_task_indices.clear();
+            self.latest_feedback.clear();
+            for (idx, task) in slave_cfg.tasks.iter().enumerate() {
+                if let Some(empty) = task.kind.empty_feedback() {
+                    self.readable_task_indices.push(idx);
+                    self.latest_feedback.push(TaskSnapshot {
+                        app_name: task.app_name.clone(),
+                        type_id: task.kind.type_id(),
+                        pub_topic: task.pub_topic.clone(),
+                        feedback: empty,
+                    });
+                }
+            }
+        }
+        self.config = Some(slave_cfg);
+        self.connection_lost_handled = false;
 
         // Only zero PDO buffers on initial boot (preserve backup across hot-recovery)
         if old_sn == 0 {
@@ -390,12 +416,18 @@ impl AimUniversalModule {
     }
 
     /// Handle connection loss: apply `ResetToDefault` policies and back up output buffer.
+    ///
+    /// Idempotent per disconnect episode (reset on successful `configure` / `pre_recover`).
     pub fn on_connection_lost(&mut self) {
-        let Some(cfg) = self.config.clone() else {
+        if self.connection_lost_handled {
+            return;
+        }
+        self.connection_lost_handled = true;
+
+        let Some(cfg) = self.config.as_ref() else {
             return;
         };
 
-        let mut reset_feedback = Vec::new();
         for task in &cfg.tasks {
             if task.connection_lost_write_action == ConnectionLostAction::ResetToDefault {
                 let _ = task.kind.write_init_value(
@@ -410,26 +442,27 @@ impl AimUniversalModule {
                     "Connection lost: control command reset to init value"
                 );
             }
-            if task.connection_lost_read_action == ConnectionLostAction::ResetToDefault {
-                if let Some(empty) = task.kind.empty_feedback() {
-                    reset_feedback.push(TaskSnapshot {
-                        app_name: task.app_name.clone(),
-                        type_id: task.kind.type_id(),
-                        pub_topic: task.pub_topic.clone(),
-                        feedback: empty,
-                    });
-                }
-            } else if let Some(prev) = self
-                .latest_feedback
-                .iter()
-                .find(|snap| snap.app_name == task.app_name)
-                .cloned()
+        }
+
+        for (&task_idx, snap) in self
+            .readable_task_indices
+            .iter()
+            .zip(&mut self.latest_feedback)
+        {
+            if let Some(task) = cfg.tasks.get(task_idx)
+                && task.connection_lost_read_action == ConnectionLostAction::ResetToDefault
+                && let Some(empty) = task.kind.empty_feedback()
             {
-                reset_feedback.push(prev);
+                snap.feedback = empty;
             }
         }
-        self.latest_feedback = reset_feedback;
+
         self.backup_master_to_slave_buf();
+    }
+
+    /// Returns whether `on_connection_lost` has already handled the current disconnect.
+    pub fn is_connection_lost_handled(&self) -> bool {
+        self.connection_lost_handled
     }
 
     /// Prepare slave state for argument retransmission when slave returns to `SAFE_OP -> OP`.
@@ -437,6 +470,7 @@ impl AimUniversalModule {
         if !self.is_backup_valid {
             self.backup_master_to_slave_buf();
         }
+        self.connection_lost_handled = false;
         self.is_arg_sent = false;
         self.sending_arg_buf_idx = 1;
         self.reconnected_times = self.reconnected_times.saturating_add(1);
@@ -522,25 +556,22 @@ impl AimUniversalModule {
             self.last_latency_send_time = Some(now);
             self.master_status = master_status::next_rtt_seq(self.master_status);
 
+            // In-place update of pre-allocated TaskSnapshot slots (zero heap allocation at 1 kHz)
             if let Some(cfg) = &self.config {
-                let mut snaps = Vec::with_capacity(cfg.tasks.len());
-                for task in &cfg.tasks {
-                    if !task.kind.has_read() {
-                        continue;
-                    }
-                    if let Ok(Some(fb)) = task
-                        .kind
-                        .decode_feedback(&self.slave_to_master_buf, usize::from(task.pdoread_offset))
+                for (&task_idx, snap) in self
+                    .readable_task_indices
+                    .iter()
+                    .zip(&mut self.latest_feedback)
+                {
+                    if let Some(task) = cfg.tasks.get(task_idx)
+                        && let Ok(Some(fb)) = task.kind.decode_feedback(
+                            &self.slave_to_master_buf,
+                            usize::from(task.pdoread_offset),
+                        )
                     {
-                        snaps.push(TaskSnapshot {
-                            app_name: task.app_name.clone(),
-                            type_id: task.kind.type_id(),
-                            pub_topic: task.pub_topic.clone(),
-                            feedback: fb,
-                        });
+                        snap.feedback = fb;
                     }
                 }
-                self.latest_feedback = snaps;
             }
         }
     }
@@ -565,10 +596,14 @@ impl AimUniversalModule {
     }
 
     fn recover_master_to_slave_buf(&mut self) {
-        if self.master_to_slave_buf_backup.len() == self.master_to_slave_buf.len() {
+        if self.is_backup_valid
+            && self.master_to_slave_buf_backup.len() == self.master_to_slave_buf.len()
+        {
             self.master_to_slave_buf
                 .copy_from_slice(&self.master_to_slave_buf_backup);
             self.is_backup_valid = false;
+        } else {
+            self.write_init_values();
         }
     }
 }
