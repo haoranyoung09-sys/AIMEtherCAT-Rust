@@ -6,11 +6,6 @@
 
 Wire-compatible with the official [AIMEtherCAT](https://github.com/AIMEtherCAT/) EcatV2 ecosystem (`EcatV2_Master`, `EcatV2_AX58100_H750_Universal`, `EcatV2_AX58100_H723_Universal`, `TaskEditor`)
 
-[![Rust](https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![no_std](https://img.shields.io/badge/Core-no__std_Ready-2E7D32?style=flat-square)](#project-structure)
-[![MCU](https://img.shields.io/badge/MCU-STM32H750_%7C_H723_+_AX58100-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)](firmware/aim-h7-universal/README.md)
-[![ROS 2](https://img.shields.io/badge/ROS_2-Humble_%7C_Iron_%7C_Jazzy-22314E?style=flat-square&logo=ros&logoColor=white)](docs/ROS2_BRIDGE_zh.md)
-[![CI](https://github.com/haoranyoung09-sys/AIMEtherCAT-Rust/actions/workflows/ci-rust.yml/badge.svg)](https://github.com/haoranyoung09-sys/AIMEtherCAT-Rust/actions/workflows/ci-rust.yml)
 [![License](https://img.shields.io/badge/License-LGPL--2.1-blue?style=flat-square)](LICENSE)
 
 English | [简体中文](README_zh.md)
@@ -285,16 +280,6 @@ Full pin mappings and flashing instructions are documented in [`firmware/aim-h7-
 
 > [!CAUTION]
 > **Security Policy**: `ecat-daemon`, `aim-bridge-ipc`, and `apps/task-editor` strictly bind to `127.0.0.1` (never `0.0.0.0`), enforce mandatory session authentication on control interfaces, and automatically zero actuators on watchdog timeout or emergency stop.
-
----
-
-## Roadmap
-
-- [x] **Phase 1 — Protocol, Master, CLI & Web Workbench**: `#![no_std]` protocol stack, 14 official task codecs, TaskEditor YAML parity, `EcatMaster` fault recovery, `ecat-cli`, and Vue 3 TaskEditor.
-- [x] **Phase 1.5 — Pure-Rust STM32H7 + AX58100 Slave Stack**: `aim-slave-core`, `aim-ax58100` SPI PDI/CoE/SII stack, `aim-h7-universal` Embassy firmware for H750VB & H723ZG, and host closed-loop simulation.
-- [x] **Phase 2 — ROS 2 Bridge & Real-Time Daemon**: 1 kHz `ecat-daemon` with `127.0.0.1` token-authenticated NDJSON bridge, `custom_msgs` (27 `.msg`), `aim_ecat_ros2_bridge`, and DDS NIC isolation templates.
-- [x] **Phase 2.5 — Linux Real-NIC Backend & RT Scheduling**: Pure-Rust ETG.1000 `RawNicBackend` (Linux `AF_PACKET` `0x88A4`) and `SCHED_FIFO` / `sched_setaffinity` / `mlockall` bindings (`--mock false`).
-- [x] **Phase 3 — Pure-Rust Control & Multi-Language Bindings**: `#![no_std]` `aim-ctrl-core`, `robot-infantry`, CRC-32 `aim-bridge-ipc`, `aim-ffi-c`, `aim-ffi-py`, and `examples/`.
 
 ---
 

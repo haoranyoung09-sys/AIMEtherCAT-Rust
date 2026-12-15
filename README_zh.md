@@ -6,11 +6,6 @@
 
 与官方 [AIMEtherCAT](https://github.com/AIMEtherCAT/) EcatV2 生态逐字节线级兼容（`EcatV2_Master`、`EcatV2_AX58100_H750_Universal`、`EcatV2_AX58100_H723_Universal`、`TaskEditor`）
 
-[![Rust](https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![no_std](https://img.shields.io/badge/Core-no__std_Ready-2E7D32?style=flat-square)](#项目结构)
-[![MCU](https://img.shields.io/badge/MCU-STM32H750_%7C_H723_+_AX58100-03234B?style=flat-square&logo=stmicroelectronics&logoColor=white)](firmware/aim-h7-universal/README.md)
-[![ROS 2](https://img.shields.io/badge/ROS_2-Humble_%7C_Iron_%7C_Jazzy-22314E?style=flat-square&logo=ros&logoColor=white)](docs/ROS2_BRIDGE_zh.md)
-[![CI](https://github.com/haoranyoung09-sys/AIMEtherCAT-Rust/actions/workflows/ci-rust.yml/badge.svg)](https://github.com/haoranyoung09-sys/AIMEtherCAT-Rust/actions/workflows/ci-rust.yml)
 [![License](https://img.shields.io/badge/License-LGPL--2.1-blue?style=flat-square)](LICENSE)
 
 [English](README.md) | 简体中文
@@ -28,7 +23,7 @@
 **AIMEtherCAT-Rust** 是面向 [AIMEtherCAT](https://github.com/AIMEtherCAT/) 机器人 EtherCAT 生态的全栈纯 Rust 实现。项目以单一 `#![no_std]` 协议库（`aim-ecat-protocol`）为核心事实源，统一覆盖上位机 ETG.1000 EtherCAT 主站（支持 Linux `AF_PACKET` 真实网卡与全闭环仿真）、纯 Rust 电控算法核心、诊断 CLI、1 kHz ROS 2 实时守护进程、C/C++/Python FFI、Web 拓扑配置台，以及无需 C 代码或闭源 Beckhoff SSC 的 STM32H7 + AX58100 裸机从站固件。
 
 > [!NOTE]
-> **核心亮点**
+> **核心**
 > - **与 EcatV2 逐字节兼容**：直接解析 `TaskEditor` 导出的未修改 `config.yaml`，生成与 C++ `EcatV2_Master` 完全一致的 SDO `arg_buf` 与小端序 PDO 帧。
 > - **主从同源 `#![no_std]` 协议**：上位机 1 kHz 主站与 ~98.5 KB 裸机 STM32H750 / H723 固件共用同一套零堆分配编解码实现。
 > - **仿真与真机无缝切换**：宿主机支持 `mock` 轻量仿真与 `firmware-sim`（真实 Rust 主站 <-> AX58100 SPI/CoE 栈 <-> STM32 从站引擎）全链路闭环；Linux 真机通过 `--mock false` 直连 `AF_PACKET` (`0x88A4`) 物理网口并自动应用 `SCHED_FIFO` / `mlockall`。
@@ -363,16 +358,6 @@ cargo run --release
 
 > [!WARNING]
 > 上层节点断连、看门狗超时或调用 `/ecat/emergency_stop` 时，主站会立即将所有执行器输出安全置零；首次上电联调请务必架空机器人轮组/云台，并开启 DDS 网卡隔离避免丢帧抖动。
-
----
-
-## 开发路线
-
-- [x] **第一阶段 — 协议栈、主站、CLI 与 Web 配置台**：`#![no_std]` 线级协议、14 种官方任务编解码、TaskEditor YAML 兼容、`EcatMaster` 容错恢复、`ecat-cli` 与 Vue 3 TaskEditor。
-- [x] **第一阶段扩展 — 纯 Rust STM32H7 + AX58100 从站固件栈**：`aim-slave-core`、`aim-ax58100`（SPI PDI / CoE / SII）、`aim-h7-universal` Embassy 固件（H750VB & H723ZG）及宿主机全闭环仿真。
-- [x] **第二阶段 — ROS 2 桥接与实时守护进程**：1 kHz `ecat-daemon`、`127.0.0.1` Token 鉴权 NDJSON 桥接、`custom_msgs`（27 个 `.msg`）、`aim_ecat_ros2_bridge` 与 DDS 网卡隔离模板。
-- [x] **第二阶段扩展 — Linux 真机网卡与硬实时调度**：纯 Rust ETG.1000 `RawNicBackend`（Linux `AF_PACKET` `0x88A4` 原始套接字）与 `SCHED_FIFO` / `sched_setaffinity` / `mlockall` 绑定（`--mock false`）。
-- [x] **第三阶段 — 纯 Rust 电控与多语言扩展**：`#![no_std]` `aim-ctrl-core`、`robot-infantry` 步兵电控、CRC-32 `aim-bridge-ipc`、`aim-ffi-c` C ABI、`aim-ffi-py` Python `ctypes` 及 `examples/` 跨语言示例。
 
 ---
 
