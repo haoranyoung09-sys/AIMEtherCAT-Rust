@@ -1,0 +1,16 @@
+[package]
+name = "aim-ctrl-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure no_std robot control algorithms, chassis kinematics, power limiting, and HAL for AIMEtherCAT-Rust"
+
+[features]
+default = ["std"]
+std = ["aim-ecat-protocol/std"]
+
+[dependencies]
+aim-ecat-protocol = { workspace = true, default-features = false }
+
+[lints]
+workspace = true

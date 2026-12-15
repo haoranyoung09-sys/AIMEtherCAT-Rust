@@ -15,11 +15,11 @@ members = [
     "apps/ecat-daemon",
 
     # ===== 第三阶段（纯 Rust 电控 & 多语言扩展）=====
-    # "crates/aim-ctrl-core",
-    # "apps/robot-infantry",
-    # "bridges/aim-bridge-ipc",
-    # "bridges/aim-ffi-c",
-    # "bridges/aim-ffi-py",
+    "crates/aim-ctrl-core",
+    "apps/robot-infantry",
+    "bridges/aim-bridge-ipc",
+    "bridges/aim-ffi-c",
+    # bridges/aim-ffi-py 通过 Python ctypes 直接加载编译后的 aim-ffi-c 动态库
 ]
 # 裸机 Cortex-M7F 可执行固件独立交叉编译，不参与宿主机 x86_64/Linux 默认构建
 exclude = [
@@ -33,10 +33,13 @@ license = "MIT OR Apache-2.0"
 authors = ["AIM Robotics Team"]
 
 [workspace.dependencies]
-# Internal crates (Phase 1 + Phase 2 ROS 2 Bridge + STM32 Firmware Core)
+# Internal crates (Phase 1 + Phase 2 ROS 2 Bridge + Phase 3 Ctrl/FFI + STM32 Firmware Core)
 aim-ecat-protocol = { path = "crates/aim-ecat-protocol" }
 aim-ecat-master = { path = "crates/aim-ecat-master" }
+aim-ctrl-core = { path = "crates/aim-ctrl-core" }
 aim-bridge-ros2 = { path = "bridges/aim-bridge-ros2" }
+aim-bridge-ipc = { path = "bridges/aim-bridge-ipc" }
+aim-ffi-c = { path = "bridges/aim-ffi-c" }
 aim-slave-core = { path = "firmware/aim-slave-core" }
 aim-ax58100 = { path = "firmware/aim-ax58100" }
 

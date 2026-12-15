@@ -1,0 +1,21 @@
+[package]
+name = "robot-infantry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust RoboMaster Infantry closed-loop controller running directly on aim-ecat-master + aim-ctrl-core"
+
+[[bin]]
+name = "robot-infantry"
+path = "src/main.rs"
+
+[dependencies]
+aim-ctrl-core = { workspace = true }
+aim-ecat-master = { workspace = true }
+aim-ecat-protocol = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

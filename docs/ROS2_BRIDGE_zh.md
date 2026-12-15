@@ -53,6 +53,7 @@ cargo build --release --workspace
   --ephemeral-token-file .run/ecat-daemon.token
 ```
 
+> [!TIP]
 > 也可以通过环境变量传入自定义密钥（不少于 16 字符，严禁硬编码到代码或提交到 Git）：
 > ```bash
 > export AIM_ECAT_TOKEN="$(openssl rand -hex 32)"
@@ -90,7 +91,8 @@ source install/setup.bash
 
 ### 4.2 配置 DDS 网卡隔离（真机强烈推荐）
 
-确保 ROS 2 DDS 流量**不会**进入连接 EtherCAT 从站的物理网口（例如 `enp2s0`）：
+> [!WARNING]
+> 确保 ROS 2 DDS 发现包与多播流量**不会**进入连接 EtherCAT 从站的物理网口（例如 `enp2s0`），否则会导致周期抖动或偶发 WKC 丢帧。
 
 - **CycloneDDS**：
   ```bash

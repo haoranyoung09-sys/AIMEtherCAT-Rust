@@ -385,16 +385,35 @@ fn main() {
         _ => {}
     }
 
-    if !cli.mock {
-        eprintln!("Real NIC backend (ethercrab/SOEM) is not yet enabled; pass --mock for now.");
-        std::process::exit(1);
-    }
-
     let rt = RtConfig {
         cpu_core: topology.rt_cpu.or(Some(2)),
         ..RtConfig::default()
     };
     rt.apply_current_thread();
+
+    if !cli.mock {
+        #[cfg(target_os = "linux")]
+        {
+            match aim_ecat_master::open_linux_raw_nic(&topology.interface) {
+                Ok(nic) => {
+                    run_with_backend(topology, nic, cli.command);
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("Failed to open Linux raw EtherCAT NIC '{}': {err}", topology.interface);
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            eprintln!(
+                "Real Linux AF_PACKET EtherCAT NIC (`--mock false`) is only available on Linux.\n\
+                 On Windows/macOS, pass `--mock true --backend firmware-sim` for full Rust STM32+AX58100 simulation."
+            );
+            std::process::exit(2);
+        }
+    }
 
     match cli.backend {
         BackendKind::Mock => run_with_backend(topology, MockBackend::new(), cli.command),

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aim-ecat-py"
+version = "0.1.0"
+description = "Zero-dependency Python ctypes bindings for AIMEtherCAT-Rust (aim-ffi-c)"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+
+[tool.setuptools.packages.find]
+include = ["aim_ecat_py*"]

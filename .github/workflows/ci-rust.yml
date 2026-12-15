@@ -10,8 +10,10 @@ on:
       - 'bridges/**'
       - 'apps/ecat-cli/**'
       - 'apps/ecat-daemon/**'
+      - 'apps/robot-infantry/**'
       - 'firmware/**'
       - 'configs/**'
+      - 'examples/**'
       - '.github/workflows/ci-rust.yml'
   pull_request:
     paths:
@@ -21,8 +23,10 @@ on:
       - 'bridges/**'
       - 'apps/ecat-cli/**'
       - 'apps/ecat-daemon/**'
+      - 'apps/robot-infantry/**'
       - 'firmware/**'
       - 'configs/**'
+      - 'examples/**'
       - '.github/workflows/ci-rust.yml'
   workflow_dispatch:
 
@@ -43,17 +47,19 @@ jobs:
         run: cargo test --workspace
 
       - name: Verify strict no_std ARM Cortex-M7F compilation
-        run: cargo check --target thumbv7em-none-eabihf -p aim-ecat-protocol -p aim-slave-core -p aim-ax58100 --no-default-features
+        run: cargo check --target thumbv7em-none-eabihf -p aim-ecat-protocol -p aim-ctrl-core -p aim-slave-core -p aim-ax58100 --no-default-features
 
       - name: Build release binaries
         run: cargo build --release --workspace
 
-      - name: Smoke-test ecat-cli firmware simulator & SII generator
+      - name: Smoke-test ecat-cli, robot-infantry, Python FFI & SII generator
         run: |
           ./target/release/ecat-cli --config configs/topology/ax58100_bench.yaml validate
           ./target/release/ecat-cli --config configs/topology/robot_full_example.yaml validate
           ./target/release/ecat-cli --config configs/topology/robot_full_example.yaml --backend firmware-sim monitor -n 50 --print-every 25
           ./target/release/ecat-cli export-sii --module h750-large --sn 1008601 --out /tmp/ax58100.bin
+          ./target/release/robot-infantry --config configs/topology/ax58100_bench.yaml --cycles 120 --demo-drive
+          python3 examples/python_motor_test/test_motor_ffi.py
 
   stm32h7-firmware:
     name: STM32H750 & STM32H723 Firmware Cross-Compile

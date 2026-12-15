@@ -8,8 +8,7 @@ Cargo.lock
 .DS_Store
 Thumbs.db
 
-# Generated FFI headers & Python artifacts
-bridges/aim-ffi-c/include/*.h
+# Shared library & Python build artifacts
 *.so
 *.dll
 *.dylib

@@ -1,0 +1,16 @@
+[package]
+name = "aim-ffi-c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C/C++ ABI (cdylib/rlib) wrapping AIMEtherCAT-Rust master for C++ and Python ctypes integration"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aim-ecat-master = { workspace = true }
+aim-ecat-protocol = { workspace = true }
+
+[lints]
+workspace = true

@@ -80,15 +80,6 @@ fn main() {
 
     let cli = Cli::parse();
 
-    if !cli.mock {
-        eprintln!(
-            "Real NIC EtherCAT backend (`--mock false`) is not compiled in yet.\n\
-             Implement `aim_ecat_master::TransportBackend` with `ethercrab` / SOEM on Linux,\n\
-             or run with `--mock true --backend firmware-sim` for full Rust STM32+AX58100 simulation."
-        );
-        std::process::exit(2);
-    }
-
     let mut topology = match TopologyConfig::from_file(&cli.config) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -136,9 +127,35 @@ fn main() {
         auto_kick_watchdog: cli.auto_kick_watchdog,
     };
 
-    let handle = match cli.backend {
-        BackendKind::Mock => start_daemon(topology, MockBackend::new(), daemon_cfg),
-        BackendKind::FirmwareSim => start_daemon(topology, FirmwareSimBackend::new(), daemon_cfg),
+    let handle = if !cli.mock {
+        #[cfg(target_os = "linux")]
+        {
+            match aim_ecat_master::open_linux_raw_nic(&topology.interface) {
+                Ok(nic) => start_daemon(topology, nic, daemon_cfg),
+                Err(err) => {
+                    eprintln!(
+                        "Failed to open Linux raw EtherCAT NIC '{}': {err}",
+                        topology.interface
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            eprintln!(
+                "Real Linux AF_PACKET EtherCAT NIC (`--mock false`) is only available on Linux.\n\
+                 On Windows/macOS, run with `--mock true --backend firmware-sim`."
+            );
+            std::process::exit(2);
+        }
+    } else {
+        match cli.backend {
+            BackendKind::Mock => start_daemon(topology, MockBackend::new(), daemon_cfg),
+            BackendKind::FirmwareSim => {
+                start_daemon(topology, FirmwareSimBackend::new(), daemon_cfg)
+            }
+        }
     };
 
     let handle = match handle {
