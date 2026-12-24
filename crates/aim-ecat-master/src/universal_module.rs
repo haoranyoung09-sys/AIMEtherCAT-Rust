@@ -403,7 +403,11 @@ impl AimUniversalModule {
             ))
         })?;
         task.kind
-            .encode_command(cmd, &mut self.master_to_slave_buf, usize::from(task.pdowrite_offset))
+            .encode_command(
+                cmd,
+                &mut self.master_to_slave_buf,
+                usize::from(task.pdowrite_offset),
+            )
             .map_err(|e| MasterError::Protocol(e.to_string()))?;
         Ok(())
     }
@@ -508,6 +512,40 @@ impl AimUniversalModule {
             slave_status: self.slave_status,
             latency_ms: self.latency_stats.last_ms(),
             tasks: self.latest_feedback.clone(),
+        }
+    }
+
+    /// Update an existing [`SlaveSnapshot`] in-place without reallocating `Vec`/`String`
+    /// buffers on steady-state 1 kHz cycles.
+    pub fn write_snapshot_into(&self, dst: &mut SlaveSnapshot) {
+        dst.index = self.index;
+        dst.sn = self.sn;
+        dst.sw_rev = self.sw_rev;
+        if dst.model_name != self.spec.name {
+            dst.model_name.clear();
+            dst.model_name.push_str(self.spec.name);
+        }
+        dst.is_configured = self.is_configured();
+        dst.is_arg_sent = self.is_arg_sent;
+        dst.is_ready = self.is_ready();
+        dst.is_recover_rejected = self.is_recover_rejected;
+        dst.reconnected_times = self.reconnected_times;
+        dst.master_status = self.master_status;
+        dst.slave_status = self.slave_status;
+        dst.latency_ms = self.latency_stats.last_ms();
+
+        let layout_matches = dst.tasks.len() == self.latest_feedback.len()
+            && dst
+                .tasks
+                .iter()
+                .zip(&self.latest_feedback)
+                .all(|(a, b)| a.type_id == b.type_id && a.app_name == b.app_name);
+        if layout_matches {
+            for (d, s) in dst.tasks.iter_mut().zip(&self.latest_feedback) {
+                d.feedback = s.feedback;
+            }
+        } else {
+            dst.tasks.clone_from(&self.latest_feedback);
         }
     }
 

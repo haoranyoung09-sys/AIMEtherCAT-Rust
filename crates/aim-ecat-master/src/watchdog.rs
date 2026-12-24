@@ -72,7 +72,13 @@ mod tests {
         let wd = Watchdog::new(Duration::from_millis(10));
         let t0 = Instant::now();
         wd.kick(t0);
-        assert_eq!(wd.check(t0 + Duration::from_millis(5)), WatchdogState::Healthy);
-        assert_eq!(wd.check(t0 + Duration::from_millis(15)), WatchdogState::Tripped);
+        assert_eq!(
+            wd.check(t0 + Duration::from_millis(5)),
+            WatchdogState::Healthy
+        );
+        assert_eq!(
+            wd.check(t0 + Duration::from_millis(15)),
+            WatchdogState::Tripped
+        );
     }
 }

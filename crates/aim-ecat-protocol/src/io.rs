@@ -33,10 +33,13 @@ impl<'a> ByteReader<'a> {
 
     #[inline]
     pub fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], PdoError> {
-        let end = self.offset.checked_add(len).ok_or(PdoError::BufferTooShort {
-            expected: usize::MAX,
-            actual: self.buf.len(),
-        })?;
+        let end = self
+            .offset
+            .checked_add(len)
+            .ok_or(PdoError::BufferTooShort {
+                expected: usize::MAX,
+                actual: self.buf.len(),
+            })?;
         if end > self.buf.len() {
             return Err(PdoError::BufferTooShort {
                 expected: end,
@@ -121,10 +124,13 @@ impl<'a> ByteWriter<'a> {
 
     #[inline]
     pub fn write_bytes(&mut self, src: &[u8]) -> Result<(), PdoError> {
-        let end = self.offset.checked_add(src.len()).ok_or(PdoError::BufferTooShort {
-            expected: usize::MAX,
-            actual: self.buf.len(),
-        })?;
+        let end = self
+            .offset
+            .checked_add(src.len())
+            .ok_or(PdoError::BufferTooShort {
+                expected: usize::MAX,
+                actual: self.buf.len(),
+            })?;
         if end > self.buf.len() {
             return Err(PdoError::BufferTooShort {
                 expected: end,
@@ -218,7 +224,11 @@ pub fn f32_to_f16_bits(val: f32) -> u16 {
 
     if exp == 255 {
         // Inf or NaN (preserve quiet NaN payload)
-        let f16_frac = if frac != 0 { 0x0200 | ((frac >> 13) as u16) } else { 0 };
+        let f16_frac = if frac != 0 {
+            0x0200 | ((frac >> 13) as u16)
+        } else {
+            0
+        };
         return sign | 0x7C00 | f16_frac;
     }
 
@@ -278,7 +288,10 @@ mod tests {
         // Halfway between 1.0 (0x3C00, even) and 1.0 + 2^-10 (0x3C01, odd) -> ties to even (0x3C00)
         assert_eq!(f32_to_f16_bits(1.0 + 2f32.powi(-11)), 0x3C00);
         // Halfway between 1.0 + 2^-10 (0x3C01, odd) and 1.0 + 2^-9 (0x3C02, even) -> ties to even (0x3C02)
-        assert_eq!(f32_to_f16_bits(1.0 + 2f32.powi(-10) + 2f32.powi(-11)), 0x3C02);
+        assert_eq!(
+            f32_to_f16_bits(1.0 + 2f32.powi(-10) + 2f32.powi(-11)),
+            0x3C02
+        );
         // Max finite f16 is 65504.0 (0x7BFF); 65520.0 rounds up to +Inf (0x7C00)
         assert_eq!(f32_to_f16_bits(65504.0), 0x7BFF);
         assert_eq!(f32_to_f16_bits(65520.0), 0x7C00);

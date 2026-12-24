@@ -124,10 +124,12 @@ impl TopologyConfig {
 
         let mut slaves = Vec::new();
         if let Some(slaves_val) = map.get(Value::String("slaves".into())) {
-            let seq = slaves_val.as_sequence().ok_or_else(|| ConfigError::InvalidField {
-                key: "slaves".into(),
-                reason: "'slaves' must be a YAML sequence".into(),
-            })?;
+            let seq = slaves_val
+                .as_sequence()
+                .ok_or_else(|| ConfigError::InvalidField {
+                    key: "slaves".into(),
+                    reason: "'slaves' must be a YAML sequence".into(),
+                })?;
             for (idx, item) in seq.iter().enumerate() {
                 let entry_map = item.as_mapping().ok_or_else(|| ConfigError::InvalidField {
                     key: format!("slaves[{idx}]"),
@@ -276,7 +278,10 @@ impl SlaveModuleConfig {
         for t in &self.tasks {
             match t.kind {
                 TaskKind::ExternalPwm(c) => {
-                    if c.channel_num == 0 || usize::from(c.channel_num) > crate::devices::pwm::MAX_EXTERNAL_PWM_CHANNELS {
+                    if c.channel_num == 0
+                        || usize::from(c.channel_num)
+                            > crate::devices::pwm::MAX_EXTERNAL_PWM_CHANNELS
+                    {
                         return Err(ConfigError::Validation {
                             sn: self.sn,
                             reason: format!(
@@ -390,24 +395,24 @@ fn parse_slave_entry(sn_key: &str, val: &Value) -> Result<SlaveModuleConfig, Con
     let fields = extract_scalar_fields(sn_key, map)?;
     let sdo_len = req_u16(&fields, sn_key, "sdo_len")?;
     let task_count = req_u8(&fields, sn_key, "task_count")?;
-    let latency_pub_topic = opt_string(&fields, "latency_pub_topic")
-        .unwrap_or_else(|| format!("/ecat/sn{sn}/latency"));
+    let latency_pub_topic =
+        opt_string(&fields, "latency_pub_topic").unwrap_or_else(|| format!("/ecat/sn{sn}/latency"));
 
     let module_kind = match opt_u32(&fields, "module_type") {
-        Some(code) => AimModuleKind::from_product_code(code).ok_or_else(|| {
-            ConfigError::InvalidField {
+        Some(code) => {
+            AimModuleKind::from_product_code(code).ok_or_else(|| ConfigError::InvalidField {
                 key: format!("{sn_key}.module_type"),
                 reason: format!("unsupported module_type 0x{code:02X} (expected 0x03, 0x04, 0x05)"),
-            }
-        })?,
+            })?
+        }
         None => AimModuleKind::H750Universal,
     };
 
-    let tasks_val = map
-        .get(Value::String("tasks".into()))
-        .ok_or_else(|| ConfigError::MissingField {
-            key: format!("{sn_key}.tasks"),
-        })?;
+    let tasks_val =
+        map.get(Value::String("tasks".into()))
+            .ok_or_else(|| ConfigError::MissingField {
+                key: format!("{sn_key}.tasks"),
+            })?;
     let tasks_seq = tasks_val
         .as_sequence()
         .ok_or_else(|| ConfigError::InvalidField {
@@ -442,11 +447,7 @@ fn parse_slave_entry(sn_key: &str, val: &Value) -> Result<SlaveModuleConfig, Con
     })
 }
 
-fn parse_task_entry(
-    sn_key: &str,
-    app_name: &str,
-    val: &Value,
-) -> Result<TaskEntry, ConfigError> {
+fn parse_task_entry(sn_key: &str, app_name: &str, val: &Value) -> Result<TaskEntry, ConfigError> {
     let prefix = format!("{sn_key}.{app_name}");
     let map = val.as_mapping().ok_or_else(|| ConfigError::InvalidField {
         key: prefix.clone(),
@@ -477,12 +478,11 @@ fn parse_task_entry(
         TaskTypeId::DjiRc => TaskKind::DjiRc,
         TaskTypeId::LkMotor => {
             let ctrl_raw = req_u8(&fields, &prefix, "sdowrite_control_type")?;
-            let control_type = LkControlType::from_u8(ctrl_raw).ok_or_else(|| {
-                ConfigError::InvalidField {
+            let control_type =
+                LkControlType::from_u8(ctrl_raw).ok_or_else(|| ConfigError::InvalidField {
                     key: format!("{prefix}.sdowrite_control_type"),
                     reason: format!("invalid LK control_type 0x{ctrl_raw:02X}"),
-                }
-            })?;
+                })?;
             let can_packet_id = if control_type.is_broadcast() {
                 None
             } else {
@@ -576,12 +576,11 @@ fn parse_task_entry(
         TaskTypeId::SbusRc => TaskKind::SbusRc,
         TaskTypeId::DmMotor => {
             let ctrl_raw = req_u8(&fields, &prefix, "sdowrite_control_type")?;
-            let control_type = DmControlType::from_u8(ctrl_raw).ok_or_else(|| {
-                ConfigError::InvalidField {
+            let control_type =
+                DmControlType::from_u8(ctrl_raw).ok_or_else(|| ConfigError::InvalidField {
                     key: format!("{prefix}.sdowrite_control_type"),
                     reason: format!("invalid DM control_type {ctrl_raw}"),
-                }
-            })?;
+                })?;
             let limits = DamiaoLimits {
                 p_max: opt_f32(&fields, "conf_pmax").unwrap_or(core::f32::consts::PI),
                 v_max: req_f32(&fields, &prefix, "conf_vmax")?,
@@ -657,11 +656,7 @@ fn parse_pid(
     })
 }
 
-fn parse_action(
-    prefix: &str,
-    key: &str,
-    raw: u8,
-) -> Result<ConnectionLostAction, ConfigError> {
+fn parse_action(prefix: &str, key: &str, raw: u8) -> Result<ConnectionLostAction, ConfigError> {
     ConnectionLostAction::from_u8(raw).ok_or_else(|| ConfigError::InvalidField {
         key: format!("{prefix}.{key}"),
         reason: format!("invalid connection_lost_action 0x{raw:02X} (expected 0x00, 0x01, 0x02)"),
@@ -785,16 +780,21 @@ fn parse_u64_val(key: &str, v: &Value) -> Result<u64, ConfigError> {
     }
     if let Some(s) = v.as_str() {
         let trimmed = s.trim();
-        if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+        if let Some(hex) = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+        {
             return u64::from_str_radix(hex, 16).map_err(|_| ConfigError::InvalidField {
                 key: key.into(),
                 reason: format!("invalid hex integer '{trimmed}'"),
             });
         }
-        return trimmed.parse::<u64>().map_err(|_| ConfigError::InvalidField {
-            key: key.into(),
-            reason: format!("invalid unsigned integer '{trimmed}'"),
-        });
+        return trimmed
+            .parse::<u64>()
+            .map_err(|_| ConfigError::InvalidField {
+                key: key.into(),
+                reason: format!("invalid unsigned integer '{trimmed}'"),
+            });
     }
     Err(ConfigError::InvalidField {
         key: key.into(),
@@ -807,10 +807,13 @@ fn parse_i64_val(key: &str, v: &Value) -> Result<i64, ConfigError> {
         return Ok(i);
     }
     if let Some(s) = v.as_str() {
-        return s.trim().parse::<i64>().map_err(|_| ConfigError::InvalidField {
-            key: key.into(),
-            reason: format!("invalid signed integer '{s}'"),
-        });
+        return s
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| ConfigError::InvalidField {
+                key: key.into(),
+                reason: format!("invalid signed integer '{s}'"),
+            });
     }
     Err(ConfigError::InvalidField {
         key: key.into(),
@@ -826,10 +829,13 @@ fn parse_f32_val(key: &str, v: &Value) -> Result<f32, ConfigError> {
         return Ok(i as f32);
     }
     if let Some(s) = v.as_str() {
-        return s.trim().parse::<f32>().map_err(|_| ConfigError::InvalidField {
-            key: key.into(),
-            reason: format!("invalid float '{s}'"),
-        });
+        return s
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| ConfigError::InvalidField {
+                key: key.into(),
+                reason: format!("invalid float '{s}'"),
+            });
     }
     Err(ConfigError::InvalidField {
         key: key.into(),
@@ -885,37 +891,62 @@ fn scalar_as_f32(s: &TypedScalar) -> Option<f32> {
     }
 }
 
-fn req_u8(fields: &BTreeMap<String, TypedScalar>, prefix: &str, key: &str) -> Result<u8, ConfigError> {
+fn req_u8(
+    fields: &BTreeMap<String, TypedScalar>,
+    prefix: &str,
+    key: &str,
+) -> Result<u8, ConfigError> {
     opt_u8(fields, key).ok_or_else(|| ConfigError::MissingField {
         key: format!("{prefix}.{key}"),
     })
 }
 
 fn opt_u8(fields: &BTreeMap<String, TypedScalar>, key: &str) -> Option<u8> {
-    fields.get(key).and_then(scalar_as_u64).and_then(|v| u8::try_from(v).ok())
+    fields
+        .get(key)
+        .and_then(scalar_as_u64)
+        .and_then(|v| u8::try_from(v).ok())
 }
 
-fn req_u16(fields: &BTreeMap<String, TypedScalar>, prefix: &str, key: &str) -> Result<u16, ConfigError> {
+fn req_u16(
+    fields: &BTreeMap<String, TypedScalar>,
+    prefix: &str,
+    key: &str,
+) -> Result<u16, ConfigError> {
     opt_u16(fields, key).ok_or_else(|| ConfigError::MissingField {
         key: format!("{prefix}.{key}"),
     })
 }
 
 fn opt_u16(fields: &BTreeMap<String, TypedScalar>, key: &str) -> Option<u16> {
-    fields.get(key).and_then(scalar_as_u64).and_then(|v| u16::try_from(v).ok())
+    fields
+        .get(key)
+        .and_then(scalar_as_u64)
+        .and_then(|v| u16::try_from(v).ok())
 }
 
-fn req_u32(fields: &BTreeMap<String, TypedScalar>, prefix: &str, key: &str) -> Result<u32, ConfigError> {
+fn req_u32(
+    fields: &BTreeMap<String, TypedScalar>,
+    prefix: &str,
+    key: &str,
+) -> Result<u32, ConfigError> {
     opt_u32(fields, key).ok_or_else(|| ConfigError::MissingField {
         key: format!("{prefix}.{key}"),
     })
 }
 
 fn opt_u32(fields: &BTreeMap<String, TypedScalar>, key: &str) -> Option<u32> {
-    fields.get(key).and_then(scalar_as_u64).and_then(|v| u32::try_from(v).ok())
+    fields
+        .get(key)
+        .and_then(scalar_as_u64)
+        .and_then(|v| u32::try_from(v).ok())
 }
 
-fn req_f32(fields: &BTreeMap<String, TypedScalar>, prefix: &str, key: &str) -> Result<f32, ConfigError> {
+fn req_f32(
+    fields: &BTreeMap<String, TypedScalar>,
+    prefix: &str,
+    key: &str,
+) -> Result<f32, ConfigError> {
     opt_f32(fields, key).ok_or_else(|| ConfigError::MissingField {
         key: format!("{prefix}.{key}"),
     })
@@ -1063,15 +1094,18 @@ slaves:
 "#;
         let cfg = TopologyConfig::from_yaml_str(dup_sn_yaml).unwrap();
         let err = cfg.validate().unwrap_err();
-        assert!(err.to_string().contains("duplicate slave serial number"), "got: {err}");
+        assert!(
+            err.to_string().contains("duplicate slave serial number"),
+            "got: {err}"
+        );
     }
 
     #[test]
     fn rejects_mismatched_dm_lk_and_ext_pwm_command_modes() {
+        use crate::devices::TaskCommand;
         use crate::devices::damiao::{DamiaoLimits, DmControlType, DmMotorCmd, DmMotorTaskConfig};
         use crate::devices::lk_motor::{LkControlType, LkMotorCmd, LkMotorTaskConfig};
         use crate::devices::pwm::{ExternalPwmCmd, ExternalPwmTaskConfig};
-        use crate::devices::TaskCommand;
 
         let mut buf = [0u8; 80];
 

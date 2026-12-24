@@ -38,8 +38,9 @@ impl DshotTaskConfig {
 
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid DSHOT connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid DSHOT connection_lost_write_action"),
+        )?;
         Ok(Self {
             connection_lost_write_action,
             dshot_id: r.read_u8()?,
@@ -116,8 +117,9 @@ impl OnBoardPwmTaskConfig {
 
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid OnBoardPwm connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid OnBoardPwm connection_lost_write_action"),
+        )?;
         Ok(Self {
             connection_lost_write_action,
             port_id: r.read_u8()?,
@@ -162,8 +164,9 @@ impl ExternalPwmTaskConfig {
 
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid ExternalPwm connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid ExternalPwm connection_lost_write_action"),
+        )?;
         let uart_id = r.read_u8()?;
         let pwm_period = r.read_u16()?;
         let channel_num = r.read_u8()?;

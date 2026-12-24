@@ -5,7 +5,9 @@ use aim_ecat_protocol::devices::dd_motor::DdMotorFeedback;
 use aim_ecat_protocol::devices::lk_motor::{
     LkBroadcastMotorFeedback, LkMotorCmd, LkSingleFeedback,
 };
-use aim_ecat_protocol::devices::sensors::{Ms5837Osr, SuperCapCmd, SuperCapFeedback, SuperCapState};
+use aim_ecat_protocol::devices::sensors::{
+    Ms5837Osr, SuperCapCmd, SuperCapFeedback, SuperCapState,
+};
 
 use crate::hal::{CanBusId, CanFrame};
 
@@ -157,11 +159,7 @@ pub fn encode_damiao_can_frame(
 }
 
 /// Build an LkTech motor CAN frame covering all 8 official control modes.
-pub fn encode_lk_can_frame(
-    bus: CanBusId,
-    can_packet_id: Option<u32>,
-    cmd: LkMotorCmd,
-) -> CanFrame {
+pub fn encode_lk_can_frame(bus: CanBusId, can_packet_id: Option<u32>, cmd: LkMotorCmd) -> CanFrame {
     let id = can_packet_id.unwrap_or(0x141);
     match cmd {
         LkMotorCmd::BroadcastCurrent { currents } => {
@@ -244,7 +242,11 @@ pub fn encode_lk_can_frame(
             }
             let s = speed_limit.to_le_bytes();
             let a = angle.to_le_bytes();
-            CanFrame::standard(bus, id, [0xA6, direction, s[0], s[1], a[0], a[1], a[2], a[3]])
+            CanFrame::standard(
+                bus,
+                id,
+                [0xA6, direction, s[0], s[1], a[0], a[1], a[2], a[3]],
+            )
         }
     }
 }

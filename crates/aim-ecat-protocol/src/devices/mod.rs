@@ -224,28 +224,36 @@ impl TaskKind {
         let type_id = TaskTypeId::from_u8(type_raw).ok_or(PdoError::UnknownTaskType(type_raw))?;
         match type_id {
             TaskTypeId::DjiRc => Ok(Self::DjiRc),
-            TaskTypeId::LkMotor => Ok(Self::LkMotor(lk_motor::LkMotorTaskConfig::decode_sdo_args(r)?)),
-            TaskTypeId::HipnucImuCan => {
-                Ok(Self::HipnucImuCan(imu::HipnucImuTaskConfig::decode_sdo_args(r)?))
-            }
+            TaskTypeId::LkMotor => Ok(Self::LkMotor(lk_motor::LkMotorTaskConfig::decode_sdo_args(
+                r,
+            )?)),
+            TaskTypeId::HipnucImuCan => Ok(Self::HipnucImuCan(
+                imu::HipnucImuTaskConfig::decode_sdo_args(r)?,
+            )),
             TaskTypeId::Dshot => Ok(Self::Dshot(pwm::DshotTaskConfig::decode_sdo_args(r)?)),
-            TaskTypeId::DjiMotor => Ok(Self::DjiMotor(dji::DjiMotorTaskConfig::decode_sdo_args(r)?)),
-            TaskTypeId::OnBoardPwm => {
-                Ok(Self::OnBoardPwm(pwm::OnBoardPwmTaskConfig::decode_sdo_args(r)?))
+            TaskTypeId::DjiMotor => {
+                Ok(Self::DjiMotor(dji::DjiMotorTaskConfig::decode_sdo_args(r)?))
             }
-            TaskTypeId::ExternalPwm => {
-                Ok(Self::ExternalPwm(pwm::ExternalPwmTaskConfig::decode_sdo_args(r)?))
-            }
+            TaskTypeId::OnBoardPwm => Ok(Self::OnBoardPwm(
+                pwm::OnBoardPwmTaskConfig::decode_sdo_args(r)?,
+            )),
+            TaskTypeId::ExternalPwm => Ok(Self::ExternalPwm(
+                pwm::ExternalPwmTaskConfig::decode_sdo_args(r)?,
+            )),
             TaskTypeId::Ms5837 => Ok(Self::Ms5837(sensors::Ms5837TaskConfig::decode_sdo_args(r)?)),
             TaskTypeId::Adc => Err(PdoError::InvalidParameter("ADC task (0x09) is disabled")),
             TaskTypeId::CanPmu => Ok(Self::CanPmu),
             TaskTypeId::SbusRc => Ok(Self::SbusRc),
-            TaskTypeId::DmMotor => Ok(Self::DmMotor(damiao::DmMotorTaskConfig::decode_sdo_args(r)?)),
-            TaskTypeId::SuperCap => {
-                Ok(Self::SuperCap(sensors::SuperCapTaskConfig::decode_sdo_args(r)?))
-            }
+            TaskTypeId::DmMotor => Ok(Self::DmMotor(damiao::DmMotorTaskConfig::decode_sdo_args(
+                r,
+            )?)),
+            TaskTypeId::SuperCap => Ok(Self::SuperCap(
+                sensors::SuperCapTaskConfig::decode_sdo_args(r)?,
+            )),
             TaskTypeId::Vt13Rc => Ok(Self::Vt13Rc),
-            TaskTypeId::DdMotor => Ok(Self::DdMotor(dd_motor::DdMotorTaskConfig::decode_sdo_args(r)?)),
+            TaskTypeId::DdMotor => Ok(Self::DdMotor(dd_motor::DdMotorTaskConfig::decode_sdo_args(
+                r,
+            )?)),
         }
     }
 
@@ -276,11 +284,19 @@ impl TaskKind {
     }
 
     /// Decode this task's telemetry from `slave_to_master_buf` at `pdoread_offset`.
-    pub fn decode_feedback(&self, buf: &[u8], offset: usize) -> Result<Option<TaskFeedback>, PdoError> {
+    pub fn decode_feedback(
+        &self,
+        buf: &[u8],
+        offset: usize,
+    ) -> Result<Option<TaskFeedback>, PdoError> {
         Ok(match self {
-            Self::DjiRc => Some(TaskFeedback::DjiRc(rc::DjiRcFrame::decode_pdo(buf, offset)?)),
+            Self::DjiRc => Some(TaskFeedback::DjiRc(rc::DjiRcFrame::decode_pdo(
+                buf, offset,
+            )?)),
             Self::LkMotor(c) => Some(TaskFeedback::LkMotor(if c.control_type.is_broadcast() {
-                lk_motor::LkMotorFeedback::Multi(lk_motor::LkMultiFeedback::decode_pdo(buf, offset)?)
+                lk_motor::LkMotorFeedback::Multi(lk_motor::LkMultiFeedback::decode_pdo(
+                    buf, offset,
+                )?)
             } else {
                 lk_motor::LkMotorFeedback::Single(lk_motor::LkSingleFeedback::decode_pdo(
                     buf, offset,
@@ -298,14 +314,18 @@ impl TaskKind {
             Self::CanPmu => Some(TaskFeedback::CanPmu(sensors::CanPmuFrame::decode_pdo(
                 buf, offset,
             )?)),
-            Self::SbusRc => Some(TaskFeedback::SbusRc(rc::SbusRcFrame::decode_pdo(buf, offset)?)),
+            Self::SbusRc => Some(TaskFeedback::SbusRc(rc::SbusRcFrame::decode_pdo(
+                buf, offset,
+            )?)),
             Self::DmMotor(c) => Some(TaskFeedback::DmMotor(damiao::DamiaoFeedback::decode_pdo(
                 buf, offset, &c.limits,
             )?)),
             Self::SuperCap(_) => Some(TaskFeedback::SuperCap(
                 sensors::SuperCapFeedback::decode_pdo(buf, offset)?,
             )),
-            Self::Vt13Rc => Some(TaskFeedback::Vt13Rc(rc::Vt13RcFrame::decode_pdo(buf, offset)?)),
+            Self::Vt13Rc => Some(TaskFeedback::Vt13Rc(rc::Vt13RcFrame::decode_pdo(
+                buf, offset,
+            )?)),
             Self::DdMotor(c) => Some(TaskFeedback::DdMotor(
                 dd_motor::DdMotorGroupFeedback::decode_pdo(buf, offset, c.enabled_mask())?,
             )),
@@ -323,14 +343,18 @@ impl TaskKind {
                 lk_motor::LkMotorFeedback::Single(lk_motor::LkSingleFeedback::default())
             })),
             Self::HipnucImuCan(_) => Some(TaskFeedback::HipnucImu(imu::ImuFrame::empty())),
-            Self::DjiMotor(_) => Some(TaskFeedback::DjiMotor(dji::DjiMotorGroupFeedback::default())),
+            Self::DjiMotor(_) => {
+                Some(TaskFeedback::DjiMotor(dji::DjiMotorGroupFeedback::default()))
+            }
             Self::Ms5837(_) => Some(TaskFeedback::Ms5837(sensors::Ms5837Frame::default())),
             Self::CanPmu => Some(TaskFeedback::CanPmu(sensors::CanPmuFrame::default())),
             Self::SbusRc => Some(TaskFeedback::SbusRc(rc::SbusRcFrame::default())),
             Self::DmMotor(_) => Some(TaskFeedback::DmMotor(damiao::DamiaoFeedback::default())),
             Self::SuperCap(_) => Some(TaskFeedback::SuperCap(sensors::SuperCapFeedback::default())),
             Self::Vt13Rc => Some(TaskFeedback::Vt13Rc(rc::Vt13RcFrame::default())),
-            Self::DdMotor(_) => Some(TaskFeedback::DdMotor(dd_motor::DdMotorGroupFeedback::default())),
+            Self::DdMotor(_) => Some(TaskFeedback::DdMotor(
+                dd_motor::DdMotorGroupFeedback::default(),
+            )),
             Self::Dshot(_) | Self::OnBoardPwm(_) | Self::ExternalPwm(_) => None,
         }
     }
@@ -381,7 +405,9 @@ impl TaskKind {
                 c.encode_pdo(buf, offset)
             }
             (Self::SuperCap(_), TaskCommand::SuperCap(c)) => c.encode_pdo(buf, offset),
-            _ => Err(PdoError::InvalidParameter("task command variant does not match task kind")),
+            _ => Err(PdoError::InvalidParameter(
+                "task command variant does not match task kind",
+            )),
         }
     }
 }

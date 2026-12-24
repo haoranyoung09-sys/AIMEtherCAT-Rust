@@ -4,7 +4,7 @@
 name = "aim-h7-universal"
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "LGPL-2.1-only"
 authors = ["AIM Robotics Team"]
 description = "Pure-Rust STM32H750 / STM32H723 + AX58100 EtherCAT Universal Module Firmware (Embassy)"
 

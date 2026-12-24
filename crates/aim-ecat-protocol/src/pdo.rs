@@ -206,7 +206,10 @@ impl fmt::Display for PdoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BufferTooShort { expected, actual } => {
-                write!(f, "PDO/SDO buffer too short: expected {expected} bytes, got {actual}")
+                write!(
+                    f,
+                    "PDO/SDO buffer too short: expected {expected} bytes, got {actual}"
+                )
             }
             Self::InvalidParameter(msg) => write!(f, "invalid protocol parameter: {msg}"),
             Self::UnknownTaskType(id) => write!(f, "unknown AIM task type id: 0x{id:02X}"),
@@ -332,7 +335,9 @@ impl UniversalRxPdo {
 
     pub fn decode(wire: &[u8], payload_len: usize) -> Result<Self, PdoError> {
         if payload_len > MAX_RX_PAYLOAD_LEN {
-            return Err(PdoError::InvalidParameter("rx payload_len exceeds MAX_RX_PAYLOAD_LEN"));
+            return Err(PdoError::InvalidParameter(
+                "rx payload_len exceeds MAX_RX_PAYLOAD_LEN",
+            ));
         }
         let len = 1 + payload_len;
         if wire.len() < len {
@@ -407,7 +412,9 @@ impl UniversalTxPdo {
 
     pub fn decode(wire: &[u8], payload_len: usize) -> Result<Self, PdoError> {
         if payload_len > MAX_TX_PAYLOAD_LEN {
-            return Err(PdoError::InvalidParameter("tx payload_len exceeds MAX_TX_PAYLOAD_LEN"));
+            return Err(PdoError::InvalidParameter(
+                "tx payload_len exceeds MAX_TX_PAYLOAD_LEN",
+            ));
         }
         let len = 1 + payload_len;
         if wire.len() < len {
@@ -431,7 +438,9 @@ mod tests {
     fn rx_tx_wire_roundtrip() {
         let mut rx = UniversalRxPdo::new(80);
         rx.master_status = master_status::SENDING_ARGUMENTS;
-        ArgTransferFrame::new(0x0102, 0xAB).encode(rx.data_mut()).unwrap();
+        ArgTransferFrame::new(0x0102, 0xAB)
+            .encode(rx.data_mut())
+            .unwrap();
 
         let mut wire = [0u8; 81];
         assert_eq!(rx.encode(&mut wire).unwrap(), 81);

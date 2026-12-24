@@ -68,9 +68,9 @@ impl GimbalModule {
         self.target_yaw_rad = wrap_angle_rad(self.target_yaw_rad + yaw_rate_cmd * dt_s);
         self.target_pitch_rad = (self.target_pitch_rad + pitch_rate_cmd * dt_s).clamp(-0.45, 0.55);
 
-        let yaw_rate_ref = self
-            .yaw_angle_pid
-            .update_angle_rad(self.target_yaw_rad, fb.yaw_rad, dt_s);
+        let yaw_rate_ref =
+            self.yaw_angle_pid
+                .update_angle_rad(self.target_yaw_rad, fb.yaw_rad, dt_s);
         let yaw_out = self
             .yaw_rate_pid
             .update(yaw_rate_ref, fb.yaw_rate_rad_s, dt_s);

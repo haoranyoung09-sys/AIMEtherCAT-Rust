@@ -121,7 +121,16 @@ impl SyncManagerConfig {
     pub fn to_bytes(&self) -> [u8; 8] {
         let a = self.start_addr.to_le_bytes();
         let l = self.length.to_le_bytes();
-        [a[0], a[1], l[0], l[1], self.control, self.status, self.activate, self.pdi_control]
+        [
+            a[0],
+            a[1],
+            l[0],
+            l[1],
+            self.control,
+            self.status,
+            self.activate,
+            self.pdi_control,
+        ]
     }
 
     /// True when the SyncManager is enabled by the EtherCAT master (`activate & 0x01 != 0`).

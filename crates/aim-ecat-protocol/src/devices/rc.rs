@@ -239,10 +239,18 @@ impl SbusRcFrame {
             }
         }
         let mut flags = 0u8;
-        if self.ch17 { flags |= 0x01; }
-        if self.ch18 { flags |= 0x02; }
-        if self.fail_safe { flags |= 0x04; }
-        if self.frame_lost { flags |= 0x08; }
+        if self.ch17 {
+            flags |= 0x01;
+        }
+        if self.ch18 {
+            flags |= 0x02;
+        }
+        if self.fail_safe {
+            flags |= 0x04;
+        }
+        if self.frame_lost {
+            flags |= 0x08;
+        }
         b[22] = flags;
         b[23] = 1;
         Ok(Self::PDO_SIZE)
@@ -276,10 +284,12 @@ impl Vt13RcFrame {
     pub const PDO_SIZE: usize = 18;
 
     pub fn decode_pdo(buf: &[u8], offset: usize) -> Result<Self, PdoError> {
-        let end = offset.checked_add(Self::PDO_SIZE).ok_or(PdoError::BufferTooShort {
-            expected: usize::MAX,
-            actual: buf.len(),
-        })?;
+        let end = offset
+            .checked_add(Self::PDO_SIZE)
+            .ok_or(PdoError::BufferTooShort {
+                expected: usize::MAX,
+                actual: buf.len(),
+            })?;
         if buf.len() < end {
             return Err(PdoError::BufferTooShort {
                 expected: end,
@@ -321,10 +331,12 @@ impl Vt13RcFrame {
 
     /// Encode into 18-byte AIMEtherCAT packed TxPDO (useful for simulation and tests).
     pub fn encode_pdo(&self, buf: &mut [u8], offset: usize) -> Result<usize, PdoError> {
-        let end = offset.checked_add(Self::PDO_SIZE).ok_or(PdoError::BufferTooShort {
-            expected: usize::MAX,
-            actual: buf.len(),
-        })?;
+        let end = offset
+            .checked_add(Self::PDO_SIZE)
+            .ok_or(PdoError::BufferTooShort {
+                expected: usize::MAX,
+                actual: buf.len(),
+            })?;
         if buf.len() < end {
             return Err(PdoError::BufferTooShort {
                 expected: end,

@@ -18,7 +18,11 @@ pub const SII_IMAGE_LEN: usize = 512;
 pub const fn sii_header_crc8(header14: &[u8]) -> u8 {
     let mut crc: u8 = 0xFF;
     let mut i = 0usize;
-    let limit = if header14.len() < 14 { header14.len() } else { 14 };
+    let limit = if header14.len() < 14 {
+        header14.len()
+    } else {
+        14
+    };
     while i < limit {
         crc ^= header14[i];
         let mut bit = 0u8;
@@ -142,10 +146,34 @@ pub fn generate_ax58100_sii(spec: AimModuleSpec, sn: u32) -> [u8; SII_IMAGE_LEN]
     {
         cur = write_cat_header(&mut img, cur, 0x0029, 16);
         let sms: [(u16, u16, u8, u8, u8); 4] = [
-            (addr::DEFAULT_SM0_ADDR, addr::DEFAULT_SM0_LEN, 0x26, 0x01, 0x01), // SM0 MbxOut
-            (addr::DEFAULT_SM1_ADDR, addr::DEFAULT_SM1_LEN, 0x22, 0x01, 0x02), // SM1 MbxIn
-            (addr::DEFAULT_SM2_ADDR, spec.rx_wire_len() as u16, 0x64, 0x01, 0x03), // SM2 RxPDO
-            (addr::DEFAULT_SM3_ADDR, spec.tx_wire_len() as u16, 0x20, 0x01, 0x04), // SM3 TxPDO
+            (
+                addr::DEFAULT_SM0_ADDR,
+                addr::DEFAULT_SM0_LEN,
+                0x26,
+                0x01,
+                0x01,
+            ), // SM0 MbxOut
+            (
+                addr::DEFAULT_SM1_ADDR,
+                addr::DEFAULT_SM1_LEN,
+                0x22,
+                0x01,
+                0x02,
+            ), // SM1 MbxIn
+            (
+                addr::DEFAULT_SM2_ADDR,
+                spec.rx_wire_len() as u16,
+                0x64,
+                0x01,
+                0x03,
+            ), // SM2 RxPDO
+            (
+                addr::DEFAULT_SM3_ADDR,
+                spec.tx_wire_len() as u16,
+                0x20,
+                0x01,
+                0x04,
+            ), // SM3 TxPDO
         ];
         for (start_addr, len, ctrl, enable, sm_type) in sms {
             img[cur..cur + 2].copy_from_slice(&start_addr.to_le_bytes());
@@ -256,13 +284,28 @@ mod tests {
         assert!(sii_crc8_valid(&img));
         assert_eq!(u16::from_le_bytes([img[0], img[1]]), 0x0080); // SPI PDI
         assert_eq!(u16::from_le_bytes([img[2], img[3]]), 0x0203); // SPI Mode 3
-        assert_eq!(u32::from_le_bytes([img[16], img[17], img[18], img[19]]), 0x0000_0000);
-        assert_eq!(u32::from_le_bytes([img[20], img[21], img[22], img[23]]), 0x03);
-        assert_eq!(u32::from_le_bytes([img[28], img[29], img[30], img[31]]), 4587574);
+        assert_eq!(
+            u32::from_le_bytes([img[16], img[17], img[18], img[19]]),
+            0x0000_0000
+        );
+        assert_eq!(
+            u32::from_le_bytes([img[20], img[21], img[22], img[23]]),
+            0x03
+        );
+        assert_eq!(
+            u32::from_le_bytes([img[28], img[29], img[30], img[31]]),
+            4587574
+        );
 
         let img_large = generate_ax58100_sii(AimModuleSpec::H750_UNIVERSAL_LARGE_PDO, 1008601);
         assert!(sii_crc8_valid(&img_large));
-        assert_eq!(u32::from_le_bytes([img_large[20], img_large[21], img_large[22], img_large[23]]), 0x04);
-        assert_eq!(u32::from_le_bytes([img_large[28], img_large[29], img_large[30], img_large[31]]), 1008601);
+        assert_eq!(
+            u32::from_le_bytes([img_large[20], img_large[21], img_large[22], img_large[23]]),
+            0x04
+        );
+        assert_eq!(
+            u32::from_le_bytes([img_large[28], img_large[29], img_large[30], img_large[31]]),
+            1008601
+        );
     }
 }

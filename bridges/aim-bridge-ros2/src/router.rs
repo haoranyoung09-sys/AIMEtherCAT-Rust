@@ -278,7 +278,9 @@ mod tests {
         if let ClientMessage::PublishCommand { topic, payload } = decoded {
             let (slave_pos, task_index, cmd) = router.route_command(&topic, &payload).unwrap();
             assert_eq!((slave_pos, task_index), (0, 1));
-            master.write_task_command(slave_pos, task_index, &cmd).unwrap();
+            master
+                .write_task_command(slave_pos, task_index, &cmd)
+                .unwrap();
         }
 
         // Route LK broadcast 4-motor command

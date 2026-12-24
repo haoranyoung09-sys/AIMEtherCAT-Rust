@@ -1,6 +1,7 @@
 //! EtherCAT cyclic master coordinator, state machine, watchdog, and fault-recovery loop
 //! aligned with `AIMEtherCAT/EcatV2_Master`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aim_ecat_protocol::config::TopologyConfig;
@@ -36,7 +37,9 @@ pub enum MasterError {
     Config(String),
     #[error("no EtherCAT slaves discovered on bus")]
     NoSlavesFound,
-    #[error("unregistered slave at index {slave_index}: vendor=0x{vendor_id:08X}, product=0x{product_code:08X} ({name})")]
+    #[error(
+        "unregistered slave at index {slave_index}: vendor=0x{vendor_id:08X}, product=0x{product_code:08X} ({name})"
+    )]
     UnregisteredSlave {
         slave_index: u16,
         vendor_id: u32,
@@ -45,14 +48,18 @@ pub enum MasterError {
     },
     #[error("missing YAML configuration for slave index {slave_index} (sn{sn})")]
     MissingSlaveConfig { slave_index: u16, sn: u32 },
-    #[error("slave index {slave_index} (sn{sn}) firmware rev {found} is below minimum required {minimum}")]
+    #[error(
+        "slave index {slave_index} (sn{sn}) firmware rev {found} is below minimum required {minimum}"
+    )]
     FirmwareTooOld {
         slave_index: u16,
         sn: u32,
         found: u32,
         minimum: u32,
     },
-    #[error("slave index {slave_index} reconnected with wrong board SN (expected sn{expected_sn}, found sn{found_sn})")]
+    #[error(
+        "slave index {slave_index} reconnected with wrong board SN (expected sn{expected_sn}, found sn{found_sn})"
+    )]
     RecoveryRejected {
         slave_index: u16,
         expected_sn: u32,
@@ -89,7 +96,7 @@ pub struct EcatMaster<B: TransportBackend> {
     watchdog: Watchdog,
     watchdog_was_tripped: bool,
     jitter: JitterStats,
-    snapshot_store: DoubleBuffer<BusSnapshot>,
+    snapshot_store: Arc<DoubleBuffer<BusSnapshot>>,
 }
 
 impl<B: TransportBackend> EcatMaster<B> {
@@ -97,11 +104,7 @@ impl<B: TransportBackend> EcatMaster<B> {
         Self::with_registry(topology, backend, DeviceRegistry::with_aim_defaults())
     }
 
-    pub fn with_registry(
-        topology: TopologyConfig,
-        backend: B,
-        registry: DeviceRegistry,
-    ) -> Self {
+    pub fn with_registry(topology: TopologyConfig, backend: B, registry: DeviceRegistry) -> Self {
         let wd_timeout = Duration::from_millis(topology.watchdog_timeout_ms);
         let cycle_period = Duration::from_micros(topology.cycle_us);
         Self {
@@ -119,7 +122,7 @@ impl<B: TransportBackend> EcatMaster<B> {
             watchdog: Watchdog::new(wd_timeout),
             watchdog_was_tripped: false,
             jitter: JitterStats::new(cycle_period),
-            snapshot_store: DoubleBuffer::new(BusSnapshot::default()),
+            snapshot_store: Arc::new(DoubleBuffer::new(BusSnapshot::default())),
         }
     }
 
@@ -281,6 +284,12 @@ impl<B: TransportBackend> EcatMaster<B> {
         self.snapshot_store.read_with(f)
     }
 
+    /// Obtain a shared handle to the internal triple-buffered snapshot store so external
+    /// threads (e.g., `ecat-daemon` telemetry streamers) can read directly with zero extra copies.
+    pub fn shared_snapshot(&self) -> Arc<DoubleBuffer<BusSnapshot>> {
+        Arc::clone(&self.snapshot_store)
+    }
+
     /// Execute one deterministic EtherCAT cycle:
     /// 1. Exchange raw PDO frames with transport backend (`WKC`)
     /// 2. Feed received TxPDO bytes into each slave state machine
@@ -361,7 +370,9 @@ impl<B: TransportBackend> EcatMaster<B> {
 
             match al {
                 EcatState::None => {
-                    if !slave.is_connection_lost_handled() && (slave.is_ready() || slave.is_configured()) {
+                    if !slave.is_connection_lost_handled()
+                        && (slave.is_ready() || slave.is_configured())
+                    {
                         error!(slave_idx = idx, sn = slave.sn(), "Slave connection lost");
                         slave.reset_state();
                         slave.on_connection_lost();
@@ -422,7 +433,9 @@ impl<B: TransportBackend> EcatMaster<B> {
                 slave.write_safe_outputs();
                 slave.on_transmit(&mut self.raw_outputs[i]);
             }
-            let _ = self.backend.exchange(&self.raw_outputs, &mut self.raw_inputs);
+            let _ = self
+                .backend
+                .exchange(&self.raw_outputs, &mut self.raw_inputs);
         }
         let _ = self.backend.request_state(0, EcatState::Init);
         self.state = EcatState::Init;
@@ -451,15 +464,32 @@ impl<B: TransportBackend> EcatMaster<B> {
         &self.jitter
     }
 
+    fn populate_snapshot(&self, snap: &mut BusSnapshot) {
+        snap.cycle_count = self.cycle_count;
+        snap.state = Some(self.state);
+        snap.wkc = self.last_wkc;
+        snap.expected_wkc = self.backend.expected_wkc();
+        snap.all_ready = self.all_slaves_ready();
+
+        if snap.slaves.len() == self.slaves.len() {
+            for (dst, slave) in snap.slaves.iter_mut().zip(&self.slaves) {
+                slave.write_snapshot_into(dst);
+            }
+        } else {
+            snap.slaves.clear();
+            snap.slaves.reserve(self.slaves.len());
+            for slave in &self.slaves {
+                snap.slaves.push(slave.snapshot());
+            }
+        }
+    }
+
     fn publish_snapshot(&self) {
-        self.snapshot_store.write(BusSnapshot {
-            cycle_count: self.cycle_count,
-            state: Some(self.state),
-            wkc: self.last_wkc,
-            expected_wkc: self.backend.expected_wkc(),
-            all_ready: self.all_slaves_ready(),
-            slaves: self.slaves.iter().map(AimUniversalModule::snapshot).collect(),
-        });
+        // Non-blocking in-place update on steady-state 1 kHz cycles (zero heap allocation
+        // and zero priority inversion behind slow telemetry readers).
+        let _ = self
+            .snapshot_store
+            .try_update_in_place(|snap| self.populate_snapshot(snap));
     }
 }
 
@@ -527,11 +557,17 @@ slaves:
         assert!(handshake_cycles >= expected_args.len());
         assert!(master.all_slaves_ready());
         // Verify mock firmware received byte-for-byte identical SDO arguments!
-        assert_eq!(master.backend().slaves()[0].received_arg_bytes(), expected_args.as_slice());
+        assert_eq!(
+            master.backend().slaves()[0].received_arg_bytes(),
+            expected_args.as_slice()
+        );
 
         // Command DJI motor 1 with 1000 current and run 20 cycles
         let mut cmd = DjiMotorGroupCmd::default();
-        cmd.motors[0] = DjiMotorCmd { enable: 1, cmd: 1000 };
+        cmd.motors[0] = DjiMotorCmd {
+            enable: 1,
+            cmd: 1000,
+        };
         for _ in 0..20 {
             master
                 .write_task_command(0, 0, &TaskCommand::DjiMotor(cmd))
@@ -547,7 +583,11 @@ slaves:
         match snap.slaves[0].tasks[0].feedback {
             TaskFeedback::DjiMotor(dji) => {
                 assert_eq!(dji.motors[0].online, 1);
-                assert!(dji.motors[0].rpm > 100, "expected motor rpm > 100, got {}", dji.motors[0].rpm);
+                assert!(
+                    dji.motors[0].rpm > 100,
+                    "expected motor rpm > 100, got {}",
+                    dji.motors[0].rpm
+                );
             }
             other => panic!("unexpected feedback: {other:?}"),
         }

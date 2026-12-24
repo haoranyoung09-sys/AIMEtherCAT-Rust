@@ -29,7 +29,7 @@ exclude = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "LGPL-2.1-only"
 authors = ["AIM Robotics Team"]
 
 [workspace.dependencies]
@@ -53,10 +53,23 @@ libc = "0.2"
 # Error handling & Logging
 thiserror = "2.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 # CLI
 clap = { version = "4.5", features = ["derive"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

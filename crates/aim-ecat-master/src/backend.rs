@@ -2,18 +2,16 @@
 //! STM32H750 / HPM6E80 Universal Module virtual slave simulator (`MockBackend`).
 
 use aim_ecat_protocol::config::{SlaveModuleConfig, TopologyConfig};
+use aim_ecat_protocol::devices::TaskKind;
 use aim_ecat_protocol::devices::damiao::{DamiaoFeedback, DmMotorCmd, DmMotorState};
 use aim_ecat_protocol::devices::dd_motor::{DdMotorGroupCmd, DdMotorGroupFeedback};
 use aim_ecat_protocol::devices::dji::{DjiMotorGroupCmd, DjiMotorGroupFeedback};
 use aim_ecat_protocol::devices::imu::ImuFrame;
-use aim_ecat_protocol::devices::lk_motor::{
-    LkMotorCmd, LkMultiFeedback, LkSingleFeedback,
-};
+use aim_ecat_protocol::devices::lk_motor::{LkMotorCmd, LkMultiFeedback, LkSingleFeedback};
 use aim_ecat_protocol::devices::rc::{DjiRcFrame, RcSwitch, SbusRcFrame, Vt13RcFrame};
 use aim_ecat_protocol::devices::sensors::{
     CanPmuFrame, Ms5837Frame, SuperCapCmd, SuperCapFeedback, SuperCapState,
 };
-use aim_ecat_protocol::devices::TaskKind;
 use aim_ecat_protocol::pdo::{
     AIM_VENDOR_ID, AimModuleSpec, ArgTransferFrame, master_status, sdo, slave_status,
 };
@@ -62,11 +60,8 @@ pub trait TransportBackend: Send {
 
     /// Exchange cyclic process data for all slaves (`outputs` = Master->Slave, `inputs` = Slave->Master).
     /// Returns the observed Working Counter (`WKC`).
-    fn exchange(
-        &mut self,
-        outputs: &[Vec<u8>],
-        inputs: &mut [Vec<u8>],
-    ) -> Result<u16, MasterError>;
+    fn exchange(&mut self, outputs: &[Vec<u8>], inputs: &mut [Vec<u8>])
+    -> Result<u16, MasterError>;
 
     /// Expected Working Counter when all slaves are healthy and operational.
     fn expected_wkc(&self) -> u16;
@@ -271,7 +266,9 @@ impl MockUniversalSlave {
                                 let v = err.clamp(-speed.abs(), speed.abs());
                                 (enable != 0, v, err * 0.2)
                             }
-                            DmMotorCmd::Speed { enable, speed } => (enable != 0, speed, speed * 0.1),
+                            DmMotorCmd::Speed { enable, speed } => {
+                                (enable != 0, speed, speed * 0.1)
+                            }
                         };
                         if enabled {
                             phys.dm_vel += (target_vel - phys.dm_vel) * 0.2;
@@ -332,9 +329,9 @@ impl MockUniversalSlave {
                                 LkMotorCmd::MultiRoundPosition { enable, .. }
                                 | LkMotorCmd::MultiRoundPositionWithSpeedLimit { enable, .. }
                                 | LkMotorCmd::SingleRoundPosition { enable, .. }
-                                | LkMotorCmd::SingleRoundPositionWithSpeedLimit { enable, .. } => {
-                                    (enable, 0)
-                                }
+                                | LkMotorCmd::SingleRoundPositionWithSpeedLimit {
+                                    enable, ..
+                                } => (enable, 0),
                                 LkMotorCmd::BroadcastCurrent { .. } => (0, 0),
                             };
                             let target = if en != 0 { cur as f32 * 0.4 } else { 0.0 };
@@ -576,7 +573,9 @@ impl TransportBackend for MockBackend {
         match (index, subindex) {
             (sdo::INDEX_ARG_LEN, sdo::SUBINDEX_ARG_LEN) => {
                 if data.len() < 2 {
-                    return Err(MasterError::Transport("SDO 0x8000:00 requires 2 bytes".into()));
+                    return Err(MasterError::Transport(
+                        "SDO 0x8000:00 requires 2 bytes".into(),
+                    ));
                 }
                 let len = u16::from_le_bytes([data[0], data[1]]);
                 s.expected_sdo_len = len;

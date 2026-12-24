@@ -37,7 +37,10 @@ impl InfantryFsm {
     }
 
     pub fn is_actuators_enabled(&self) -> bool {
-        matches!(self.mode, RobotMode::ManualChassisFollow | RobotMode::SpinTop)
+        matches!(
+            self.mode,
+            RobotMode::ManualChassisFollow | RobotMode::SpinTop
+        )
     }
 
     /// Update state machine from EtherCAT bus readiness and normalized RC input.

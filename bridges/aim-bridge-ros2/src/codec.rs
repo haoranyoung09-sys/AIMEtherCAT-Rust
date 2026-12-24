@@ -488,15 +488,13 @@ pub fn ros2_to_command(
                 speed_limit,
                 angle,
             },
-        ) if cfg.control_type == LkControlType::MultiRoundPositionWithSpeedLimit => {
-            Ok(TaskCommand::LkMotor(
-                LkMotorCmd::MultiRoundPositionWithSpeedLimit {
-                    enable: *enable,
-                    speed_limit: *speed_limit,
-                    angle: *angle,
-                },
-            ))
-        }
+        ) if cfg.control_type == LkControlType::MultiRoundPositionWithSpeedLimit => Ok(
+            TaskCommand::LkMotor(LkMotorCmd::MultiRoundPositionWithSpeedLimit {
+                enable: *enable,
+                speed_limit: *speed_limit,
+                angle: *angle,
+            }),
+        ),
         (
             TaskKind::LkMotor(cfg),
             Ros2WritePayload::WriteLkMotorSinglePos {
@@ -519,16 +517,14 @@ pub fn ros2_to_command(
                 speed_limit,
                 angle,
             },
-        ) if cfg.control_type == LkControlType::SingleRoundPositionWithSpeedLimit => {
-            Ok(TaskCommand::LkMotor(
-                LkMotorCmd::SingleRoundPositionWithSpeedLimit {
-                    enable: *enable,
-                    direction: *direction,
-                    speed_limit: *speed_limit,
-                    angle: *angle,
-                },
-            ))
-        }
+        ) if cfg.control_type == LkControlType::SingleRoundPositionWithSpeedLimit => Ok(
+            TaskCommand::LkMotor(LkMotorCmd::SingleRoundPositionWithSpeedLimit {
+                enable: *enable,
+                direction: *direction,
+                speed_limit: *speed_limit,
+                angle: *angle,
+            }),
+        ),
         (TaskKind::LkMotor(cfg), Ros2WritePayload::WriteLkMotorMultiCurrent { currents })
             if cfg.control_type == LkControlType::BroadcastCurrent =>
         {

@@ -316,9 +316,8 @@ impl SimulatedAx58100 {
             }
             SimSpiPhase::Hdr2 { b0, b1 } => {
                 let c = (mosi >> 2) & 0x07;
-                let addr = (u16::from(mosi & 0xE0) << 8)
-                    | (u16::from(b0) << 5)
-                    | u16::from(b1 >> 3);
+                let addr =
+                    (u16::from(mosi & 0xE0) << 8) | (u16::from(b0) << 5) | u16::from(b1 >> 3);
                 *phase = match c {
                     cmd::READ_WS => SimSpiPhase::WaitState { addr },
                     cmd::READ => SimSpiPhase::ReadData {

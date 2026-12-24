@@ -7,11 +7,10 @@ mod fsm;
 mod modules;
 
 use std::path::PathBuf;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aim_ctrl_core::{ChassisFeedback, ChassisTwist, GimbalFeedback, RcControlInput};
-use aim_ecat_master::{EcatMaster, MockBackend, RtConfig, TransportBackend};
+use aim_ecat_master::{CyclicTimer, EcatMaster, MockBackend, RtConfig, TransportBackend};
 use aim_ecat_protocol::config::TopologyConfig;
 use aim_ecat_protocol::devices::dji::{DjiMotorCmd, DjiMotorGroupCmd};
 use aim_ecat_protocol::devices::rc::RcSwitch;
@@ -93,33 +92,48 @@ fn run_control_loop<B: TransportBackend>(
         });
 
     let mut step = 0u64;
-    let mut next_tick = Instant::now();
+    let mut timer = CyclicTimer::new(cycle_period);
 
     loop {
-        if cycles > 0 && step >= cycles {
+        if aim_ecat_master::shutdown_requested() || (cycles > 0 && step >= cycles) {
             break;
         }
         step += 1;
 
-        let snap = master.read_snapshot();
         let mut rc = RcControlInput::default();
         let mut chassis_fb = ChassisFeedback::default();
         let mut gimbal_fb = GimbalFeedback::default();
         let mut supercap_fb = None;
+        let mut bus_ok = false;
+        let mut snap_wkc = 0u16;
+        let mut snap_expected_wkc = 0u16;
 
-        for slave in &snap.slaves {
-            for t in &slave.tasks {
-                match &t.feedback {
-                    TaskFeedback::DjiRc(frame) => rc = RcControlInput::from(frame),
-                    TaskFeedback::HipnucImu(imu) => gimbal_fb = GimbalFeedback::from_imu(imu),
-                    TaskFeedback::SuperCap(cap) => supercap_fb = Some(*cap),
-                    TaskFeedback::DjiMotor(dji) => {
-                        chassis_fb = ChassisFeedback::from_protocol(dji, supercap_fb.as_ref());
+        master.read_snapshot_with(|snap| {
+            bus_ok = snap.all_ready && snap.wkc >= snap.expected_wkc;
+            snap_wkc = snap.wkc;
+            snap_expected_wkc = snap.expected_wkc;
+            for slave in &snap.slaves {
+                for t in &slave.tasks {
+                    if let TaskFeedback::SuperCap(cap) = &t.feedback {
+                        supercap_fb = Some(*cap);
                     }
-                    _ => {}
                 }
             }
-        }
+            let mut matched_chassis_dji = false;
+            for slave in &snap.slaves {
+                for t in &slave.tasks {
+                    match &t.feedback {
+                        TaskFeedback::DjiRc(frame) => rc = RcControlInput::from(frame),
+                        TaskFeedback::HipnucImu(imu) => gimbal_fb = GimbalFeedback::from_imu(imu),
+                        TaskFeedback::DjiMotor(dji) if !matched_chassis_dji => {
+                            matched_chassis_dji = true;
+                            chassis_fb = ChassisFeedback::from_protocol(dji, supercap_fb.as_ref());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
 
         if demo_drive {
             rc.online = true;
@@ -128,7 +142,7 @@ fn run_control_loop<B: TransportBackend>(
             rc.yaw_norm = 0.2;
         }
 
-        let mode = fsm.update(snap.all_ready && snap.wkc >= snap.expected_wkc, &rc);
+        let mode = fsm.update(bus_ok, &rc);
         let enabled = fsm.is_actuators_enabled();
 
         let twist = match mode {
@@ -146,8 +160,13 @@ fn run_control_loop<B: TransportBackend>(
         };
 
         let wheel_currents = chassis.update(enabled, twist, &chassis_fb, dt_s);
-        let (yaw_eff, pitch_eff) =
-            gimbal.update(enabled, rc.yaw_norm * 3.0, rc.pitch_norm * 2.0, &gimbal_fb, dt_s);
+        let (yaw_eff, pitch_eff) = gimbal.update(
+            enabled,
+            rc.yaw_norm * 3.0,
+            rc.pitch_norm * 2.0,
+            &gimbal_fb,
+            dt_s,
+        );
 
         if let Some((sp, ti)) = chassis_task_target {
             let cmd = DjiMotorGroupCmd {
@@ -165,23 +184,17 @@ fn run_control_loop<B: TransportBackend>(
             eprintln!("Cyclic step failed: {err}");
             break;
         }
-        if step % 100 == 0 {
-            let _ = master.check_health_and_recover();
+        if step.is_multiple_of(100) {
+            if step.is_multiple_of(200) || master.last_wkc() < master.expected_wkc() {
+                let _ = master.check_health_and_recover();
+            }
             println!(
-                "[cycle={step:4}] mode={mode:?} wkc={}/{} wheel_cmd={wheel_currents:?} wheel_rpm={:?} gimbal_out=({yaw_eff},{pitch_eff})",
-                snap.wkc,
-                snap.expected_wkc,
+                "[cycle={step:4}] mode={mode:?} wkc={snap_wkc}/{snap_expected_wkc} wheel_cmd={wheel_currents:?} wheel_rpm={:?} gimbal_out=({yaw_eff},{pitch_eff})",
                 chassis_fb.wheel_rpm.map(|v| v as i32)
             );
         }
 
-        next_tick += cycle_period;
-        let now = Instant::now();
-        if next_tick > now {
-            thread::sleep(next_tick - now);
-        } else {
-            next_tick = now;
-        }
+        timer.wait_next();
     }
 
     let _ = master.shutdown();
@@ -190,10 +203,7 @@ fn run_control_loop<B: TransportBackend>(
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_max_level(aim_ecat_master::parse_rust_log_level())
         .init();
 
     let cli = Cli::parse();
@@ -212,6 +222,8 @@ fn main() {
         std::process::exit(1);
     }
 
+    aim_ecat_master::install_shutdown_handler();
+
     let rt = RtConfig {
         cpu_core: topology.rt_cpu.or(Some(2)),
         ..Default::default()
@@ -227,7 +239,10 @@ fn main() {
                     return;
                 }
                 Err(err) => {
-                    eprintln!("Failed to open Linux raw NIC '{}': {err}", topology.interface);
+                    eprintln!(
+                        "Failed to open Linux raw NIC '{}': {err}",
+                        topology.interface
+                    );
                     std::process::exit(1);
                 }
             }

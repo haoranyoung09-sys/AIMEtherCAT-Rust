@@ -150,12 +150,16 @@ impl<SPI: EscSpiBus> Ax58100Controller<SPI> {
         }
 
         // 2. Service CoE Mailbox (active in PRE-OP, SAFE-OP, OP)
-        if matches!(self.al_state, AlState::PreOp | AlState::SafeOp | AlState::Op) {
+        if matches!(
+            self.al_state,
+            AlState::PreOp | AlState::SafeOp | AlState::Op
+        ) {
             let sm0_cfg = self.read_sm(addr::SM0_BASE)?;
             if sm0_cfg.is_enabled() && sm0_cfg.is_mailbox_full() {
                 self.sm0 = sm0_cfg;
                 self.sm1 = self.read_sm(addr::SM1_BASE)?;
-                let read_len = (usize::from(self.sm0.length)).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
+                let read_len =
+                    (usize::from(self.sm0.length)).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
                 self.esc
                     .read(self.sm0.start_addr, &mut self.mbx_rx_buf[..read_len])?;
 
@@ -164,8 +168,8 @@ impl<SPI: EscSpiBus> Ax58100Controller<SPI> {
                     &mut self.mbx_tx_buf[..MAX_MBX_SIZE],
                     runtime,
                 ) {
-                    let write_len = (usize::from(self.sm1.length))
-                        .clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
+                    let write_len =
+                        (usize::from(self.sm1.length)).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
                     self.esc
                         .write(self.sm1.start_addr, &self.mbx_tx_buf[..write_len])?;
                     res.mailbox_handled = true;
@@ -233,11 +237,7 @@ impl<SPI: EscSpiBus> Ax58100Controller<SPI> {
     ) -> Result<(), Ax58100Error<SPI::Error>> {
         if req == AlState::Boot {
             self.al_error = true;
-            self.set_al_status(
-                self.al_state,
-                true,
-                al_status_code::BOOTSTRAP_NOT_SUPPORTED,
-            )?;
+            self.set_al_status(self.al_state, true, al_status_code::BOOTSTRAP_NOT_SUPPORTED)?;
             return Ok(());
         }
 

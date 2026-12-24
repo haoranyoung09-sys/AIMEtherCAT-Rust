@@ -1,9 +1,193 @@
 //! Real-time thread configuration (Linux CPU pinning, `SCHED_FIFO`),
 //! cyclic execution jitter statistics, and EtherCAT RTT latency telemetry.
 
-use std::time::Duration;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use tracing::info;
+use tracing::level_filters::LevelFilter;
+
+static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
+static SIGNAL_HANDLER_ONCE: Once = Once::new();
+
+/// Install OS termination signal handlers (`SIGINT`/`SIGTERM` on Unix; `CTRL_C`/`CTRL_BREAK`/
+/// `CTRL_CLOSE` on Windows) with zero external crate dependencies.
+///
+/// Safe to call multiple times; subsequent calls are no-ops.
+pub fn install_shutdown_handler() -> &'static AtomicBool {
+    SIGNAL_HANDLER_ONCE.call_once(|| {
+        #[cfg(unix)]
+        #[allow(unsafe_code)]
+        {
+            extern "C" fn handle_unix_signal(_sig: libc::c_int) {
+                SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+            }
+            unsafe {
+                let handler = handle_unix_signal as *const () as libc::sighandler_t;
+                libc::signal(libc::SIGINT, handler);
+                libc::signal(libc::SIGTERM, handler);
+            }
+        }
+        #[cfg(windows)]
+        #[allow(unsafe_code)]
+        {
+            type HandlerRoutine = extern "system" fn(u32) -> i32;
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn SetConsoleCtrlHandler(handler: Option<HandlerRoutine>, add: i32) -> i32;
+            }
+            extern "system" fn handle_windows_ctrl(ctrl_type: u32) -> i32 {
+                // CTRL_C_EVENT (0), CTRL_BREAK_EVENT (1), CTRL_CLOSE_EVENT (2)
+                if ctrl_type <= 2 {
+                    SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+                    1
+                } else {
+                    0
+                }
+            }
+            unsafe {
+                let _ = SetConsoleCtrlHandler(Some(handle_windows_ctrl), 1);
+            }
+        }
+    });
+    &SHUTDOWN_FLAG
+}
+
+/// Returns `true` once an OS shutdown signal or [`request_shutdown`] has been triggered.
+#[inline]
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN_FLAG.load(Ordering::Acquire)
+}
+
+/// Programmatically trigger the process-wide graceful shutdown flag.
+#[inline]
+pub fn request_shutdown() {
+    SHUTDOWN_FLAG.store(true, Ordering::Release);
+}
+
+/// Deterministic absolute-deadline cyclic wakeup timer for 1 kHz real-time loops.
+///
+/// Uses `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` on Linux to eliminate relative
+/// timer drift and falls back to monotonic `Instant` sleeps on non-Linux hosts.
+pub struct CyclicTimer {
+    period: Duration,
+    #[cfg(target_os = "linux")]
+    next_deadline_ns: i64,
+    #[cfg(not(target_os = "linux"))]
+    next_tick: Instant,
+}
+
+impl CyclicTimer {
+    pub fn new(period: Duration) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                period,
+                next_deadline_ns: linux_monotonic_now_ns(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self {
+                period,
+                next_tick: Instant::now(),
+            }
+        }
+    }
+
+    /// Sleep until the next absolute cycle boundary.
+    pub fn wait_next(&mut self) {
+        #[cfg(target_os = "linux")]
+        #[allow(unsafe_code)]
+        {
+            let period_ns = self.period.as_nanos().min(i64::MAX as u128) as i64;
+            self.next_deadline_ns = self.next_deadline_ns.saturating_add(period_ns);
+            let now_ns = linux_monotonic_now_ns();
+            if self.next_deadline_ns <= now_ns {
+                self.next_deadline_ns = now_ns;
+                return;
+            }
+            let ts = libc::timespec {
+                tv_sec: (self.next_deadline_ns / 1_000_000_000) as libc::time_t,
+                tv_nsec: (self.next_deadline_ns % 1_000_000_000) as libc::c_long,
+            };
+            unsafe {
+                let _ = libc::clock_nanosleep(
+                    libc::CLOCK_MONOTONIC,
+                    libc::TIMER_ABSTIME,
+                    &ts,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.next_tick += self.period;
+            let now = Instant::now();
+            if self.next_tick > now {
+                std::thread::sleep(self.next_tick - now);
+            } else {
+                self.next_tick = now;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn linux_monotonic_now_ns() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        let _ = libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+    }
+    (ts.tv_sec as i64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as i64)
+}
+
+/// Parse the `RUST_LOG` environment variable into a `LevelFilter` without pulling in regex crates.
+///
+/// Supports plain levels (`error`, `warn`, `info`, `debug`, `trace`, `off`) as well as
+/// comma-separated `target=level` directives by selecting the most verbose valid level.
+pub fn parse_rust_log_level() -> LevelFilter {
+    let raw = match std::env::var("RUST_LOG") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => return LevelFilter::INFO,
+    };
+    parse_log_level_str(&raw)
+}
+
+/// Parse a `RUST_LOG`-style string into a [`LevelFilter`], defaulting to [`LevelFilter::INFO`].
+pub fn parse_log_level_str(spec: &str) -> LevelFilter {
+    let mut best: Option<LevelFilter> = None;
+    for part in spec.split(',') {
+        let token = part
+            .rsplit_once('=')
+            .map_or(part, |(_, rhs)| rhs)
+            .trim()
+            .to_ascii_lowercase();
+        let parsed = match token.as_str() {
+            "off" => Some(LevelFilter::OFF),
+            "error" => Some(LevelFilter::ERROR),
+            "warn" | "warning" => Some(LevelFilter::WARN),
+            "info" => Some(LevelFilter::INFO),
+            "debug" => Some(LevelFilter::DEBUG),
+            "trace" => Some(LevelFilter::TRACE),
+            _ => None,
+        };
+        if let Some(lvl) = parsed {
+            best = Some(match best {
+                Some(prev) => prev.max(lvl),
+                None => lvl,
+            });
+        }
+    }
+    best.unwrap_or(LevelFilter::INFO)
+}
 
 /// Real-time scheduling configuration for the EtherCAT master thread.
 ///
@@ -227,5 +411,32 @@ impl LatencyStats {
         } else {
             (self.sum_ms / self.samples as f64) as f32
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_log_level_supports_plain_and_targeted_specs() {
+        assert_eq!(parse_log_level_str("warn"), LevelFilter::WARN);
+        assert_eq!(
+            parse_log_level_str("aim_ecat_master=debug"),
+            LevelFilter::DEBUG
+        );
+        assert_eq!(
+            parse_log_level_str("info,aim_ecat_master=trace"),
+            LevelFilter::TRACE
+        );
+        assert_eq!(parse_log_level_str("off"), LevelFilter::OFF);
+        assert_eq!(parse_log_level_str("not_a_level"), LevelFilter::INFO);
+    }
+
+    #[test]
+    fn cyclic_timer_advances_without_panicking() {
+        let mut timer = CyclicTimer::new(Duration::from_micros(200));
+        timer.wait_next();
+        timer.wait_next();
     }
 }

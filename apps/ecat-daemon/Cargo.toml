@@ -10,11 +10,9 @@ name = "ecat-daemon"
 path = "src/main.rs"
 
 [dependencies]
-aim-ax58100 = { workspace = true }
 aim-bridge-ros2 = { workspace = true }
-aim-ecat-master = { workspace = true }
+aim-ecat-master = { workspace = true, features = ["firmware-sim"] }
 aim-ecat-protocol = { workspace = true }
-aim-slave-core = { workspace = true }
 clap = { workspace = true }
 getrandom = { workspace = true }
 serde_json = { workspace = true }

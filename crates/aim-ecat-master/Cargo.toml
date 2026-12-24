@@ -6,15 +6,17 @@ license.workspace = true
 
 [features]
 default = []
-# Enable real ethercrab hardware backend on Linux/NIC deployments
-# ethercrab = ["dep:ethercrab"]
+# Enable full pure-Rust AX58100 + STM32 slave firmware loopback simulator
+firmware-sim = ["dep:aim-ax58100", "dep:aim-slave-core"]
 
 [dependencies]
 aim-ecat-protocol = { workspace = true }
+aim-ax58100 = { workspace = true, optional = true }
+aim-slave-core = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [lints]

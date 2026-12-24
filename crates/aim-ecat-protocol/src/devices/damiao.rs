@@ -74,8 +74,9 @@ impl DmMotorTaskConfig {
     /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid DM connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid DM connection_lost_write_action"),
+        )?;
         let control_period = r.read_u16()?;
         let can_id = r.read_u16()?;
         let master_id = r.read_u16()?;

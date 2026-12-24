@@ -1,6 +1,5 @@
 /target
 firmware/*/target/
-Cargo.lock
 
 # IDE & OS
 .vscode/

@@ -93,9 +93,9 @@ impl LkMotorTaskConfig {
         w.write_u16(self.control_period)?;
         w.write_u8(self.control_type as u8)?;
         if !self.control_type.is_broadcast() {
-            let can_id = self
-                .can_packet_id
-                .ok_or(PdoError::InvalidParameter("single-mode LkMotor requires can_packet_id"))?;
+            let can_id = self.can_packet_id.ok_or(PdoError::InvalidParameter(
+                "single-mode LkMotor requires can_packet_id",
+            ))?;
             w.write_u32(can_id)?;
         }
         w.write_u8(self.can_inst)?;
@@ -105,8 +105,9 @@ impl LkMotorTaskConfig {
     /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid LK connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid LK connection_lost_write_action"),
+        )?;
         let control_period = r.read_u16()?;
         let ctrl_raw = r.read_u8()?;
         let control_type = LkControlType::from_u8(ctrl_raw)
@@ -221,19 +222,42 @@ pub enum LkMotorFeedback {
 /// Unified LkTech motor command covering all 8 control modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LkMotorCmd {
-    OpenloopCurrent { enable: u8, torque: i16 },
-    Torque { enable: u8, torque: i16 },
-    SpeedWithTorqueLimit { enable: u8, torque_limit: i16, speed: i32 },
-    MultiRoundPosition { enable: u8, angle: i32 },
-    MultiRoundPositionWithSpeedLimit { enable: u8, speed_limit: u16, angle: i32 },
-    SingleRoundPosition { enable: u8, direction: u8, angle: u32 },
+    OpenloopCurrent {
+        enable: u8,
+        torque: i16,
+    },
+    Torque {
+        enable: u8,
+        torque: i16,
+    },
+    SpeedWithTorqueLimit {
+        enable: u8,
+        torque_limit: i16,
+        speed: i32,
+    },
+    MultiRoundPosition {
+        enable: u8,
+        angle: i32,
+    },
+    MultiRoundPositionWithSpeedLimit {
+        enable: u8,
+        speed_limit: u16,
+        angle: i32,
+    },
+    SingleRoundPosition {
+        enable: u8,
+        direction: u8,
+        angle: u32,
+    },
     SingleRoundPositionWithSpeedLimit {
         enable: u8,
         direction: u8,
         speed_limit: u16,
         angle: u32,
     },
-    BroadcastCurrent { currents: [i16; 4] },
+    BroadcastCurrent {
+        currents: [i16; 4],
+    },
 }
 
 impl LkMotorCmd {
@@ -390,9 +414,18 @@ mod tests {
         let cases = [
             (
                 LkControlType::OpenloopCurrent,
-                LkMotorCmd::OpenloopCurrent { enable: 1, torque: -420 },
+                LkMotorCmd::OpenloopCurrent {
+                    enable: 1,
+                    torque: -420,
+                },
             ),
-            (LkControlType::Torque, LkMotorCmd::Torque { enable: 1, torque: 500 }),
+            (
+                LkControlType::Torque,
+                LkMotorCmd::Torque {
+                    enable: 1,
+                    torque: 500,
+                },
+            ),
             (
                 LkControlType::SpeedWithTorqueLimit,
                 LkMotorCmd::SpeedWithTorqueLimit {
@@ -403,7 +436,10 @@ mod tests {
             ),
             (
                 LkControlType::MultiRoundPosition,
-                LkMotorCmd::MultiRoundPosition { enable: 1, angle: 36000 },
+                LkMotorCmd::MultiRoundPosition {
+                    enable: 1,
+                    angle: 36000,
+                },
             ),
             (
                 LkControlType::MultiRoundPositionWithSpeedLimit,

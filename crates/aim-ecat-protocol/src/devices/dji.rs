@@ -151,8 +151,9 @@ impl DjiMotorTaskConfig {
     /// Deserialize SDO arguments (excluding leading `task_type` byte) on slave firmware.
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid DJI connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid DJI connection_lost_write_action"),
+        )?;
         let control_period = r.read_u16()?;
         let can_packet_id = r.read_u32()?;
         let mut motors = [DjiMotorSlotConfig::default(); 4];
@@ -394,9 +395,18 @@ mod tests {
         let enabled = [true, false, true, false];
         let cmd = DjiMotorGroupCmd {
             motors: [
-                DjiMotorCmd { enable: 1, cmd: 1200 },
-                DjiMotorCmd { enable: 1, cmd: 9999 }, // disabled -> ignored
-                DjiMotorCmd { enable: 1, cmd: -850 },
+                DjiMotorCmd {
+                    enable: 1,
+                    cmd: 1200,
+                },
+                DjiMotorCmd {
+                    enable: 1,
+                    cmd: 9999,
+                }, // disabled -> ignored
+                DjiMotorCmd {
+                    enable: 1,
+                    cmd: -850,
+                },
                 DjiMotorCmd::default(),
             ],
         };
@@ -404,9 +414,21 @@ mod tests {
         let written = cmd.encode_pdo(&mut rx, 4, enabled).unwrap();
         assert_eq!(written, 6);
         let decoded_cmd = DjiMotorGroupCmd::decode_pdo(&rx, 4, enabled).unwrap();
-        assert_eq!(decoded_cmd.motors[0], DjiMotorCmd { enable: 1, cmd: 1200 });
+        assert_eq!(
+            decoded_cmd.motors[0],
+            DjiMotorCmd {
+                enable: 1,
+                cmd: 1200
+            }
+        );
         assert_eq!(decoded_cmd.motors[1], DjiMotorCmd::default());
-        assert_eq!(decoded_cmd.motors[2], DjiMotorCmd { enable: 1, cmd: -850 });
+        assert_eq!(
+            decoded_cmd.motors[2],
+            DjiMotorCmd {
+                enable: 1,
+                cmd: -850
+            }
+        );
 
         let fb = DjiMotorGroupFeedback {
             motors: [

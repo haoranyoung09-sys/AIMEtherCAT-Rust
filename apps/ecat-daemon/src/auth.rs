@@ -7,6 +7,7 @@
 //! - Supports OS-entropy ephemeral token generation written to an ignored runtime path (e.g. `.run/`).
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 use thiserror::Error;
@@ -16,7 +17,9 @@ pub const MIN_TOKEN_LEN: usize = 16;
 
 #[derive(Debug, Error)]
 pub enum AuthError {
-    #[error("missing auth token: set environment variable '{env_var}' or pass --ephemeral-token-file")]
+    #[error(
+        "missing auth token: set environment variable '{env_var}' or pass --ephemeral-token-file"
+    )]
     MissingToken { env_var: String },
     #[error("auth token is too short ({len} chars; minimum is {MIN_TOKEN_LEN} chars)")]
     TokenTooShort { len: usize },
@@ -70,26 +73,41 @@ impl AuthToken {
             fs::create_dir_all(parent)?;
         }
 
-        fs::write(token_file, format!("{hex}\n"))?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(token_file, fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(token_file)?;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+            writeln!(f, "{hex}")?;
+            f.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(token_file)?;
+            writeln!(f, "{hex}")?;
+            f.sync_all()?;
         }
 
         Self::from_secret(&hex)
     }
 
-    /// Constant-time token verification.
+    /// Constant-time token verification (runtime depends only on expected token length).
     pub fn verify(&self, candidate: &str) -> bool {
         let cand = candidate.trim().as_bytes();
         let expected = self.bytes.as_slice();
-        if cand.len() != expected.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (&a, &b) in expected.iter().zip(cand.iter()) {
-            diff |= a ^ b;
+        let mut diff = (cand.len() ^ expected.len()) as u64;
+        for (i, &exp_byte) in expected.iter().enumerate() {
+            let cand_byte = cand.get(i).copied().unwrap_or(0);
+            diff |= u64::from(exp_byte ^ cand_byte);
         }
         diff == 0
     }

@@ -8,8 +8,11 @@
 //! 5. Runs 1 kHz peripheral control loops, emits CAN/PWM/DSHOT/UART outputs, packs TxPDO telemetry
 //! 6. Enforces per-task `ConnectionLostAction` fail-safes on master disconnect or watchdog timeout
 
+use aim_ecat_protocol::devices::TaskKind;
 use aim_ecat_protocol::devices::damiao::DmMotorTaskConfig;
-use aim_ecat_protocol::devices::dd_motor::{DdMotorGroupCmd, DdMotorGroupFeedback, DdMotorTaskConfig};
+use aim_ecat_protocol::devices::dd_motor::{
+    DdMotorGroupCmd, DdMotorGroupFeedback, DdMotorTaskConfig,
+};
 use aim_ecat_protocol::devices::dji::{
     DjiControlType, DjiMotorGroupCmd, DjiMotorGroupFeedback, DjiMotorTaskConfig,
     encode_dji_raw_can_group_cmd,
@@ -25,7 +28,6 @@ use aim_ecat_protocol::devices::pwm::{
 use aim_ecat_protocol::devices::sensors::{
     Ms5837TaskConfig, SuperCapCmd, SuperCapFeedback, SuperCapTaskConfig,
 };
-use aim_ecat_protocol::devices::TaskKind;
 use aim_ecat_protocol::io::{ByteReader, ByteWriter};
 use aim_ecat_protocol::pdo::{
     AimModuleSpec, ArgTransferFrame, ConnectionLostAction, PdoError, master_status, slave_status,
@@ -94,6 +96,9 @@ pub struct ActivePeripheralProfile {
     pub dd_can_baudrate: Option<u8>,
 }
 
+// TODO(phase-2): move DJI motor PID arrays into a dedicated no_std fixed pool to shrink
+// TaskRuntimeState from ~556 B to ~112 B and dramatically reduce STM32H750 RAM/Flash usage.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 enum TaskRuntimeState {
     DjiRc {
@@ -454,7 +459,9 @@ impl UniversalSlaveRuntime {
     pub fn set_sdo_len(&mut self, len: u16) -> Result<(), PdoError> {
         if usize::from(len) > MAX_ARG_BUF_LEN {
             self.phase = SlavePhase::Fault;
-            return Err(PdoError::InvalidParameter("sdo_len exceeds MAX_ARG_BUF_LEN"));
+            return Err(PdoError::InvalidParameter(
+                "sdo_len exceeds MAX_ARG_BUF_LEN",
+            ));
         }
         self.reset_handshake();
         self.expected_sdo_len = len;
@@ -474,9 +481,7 @@ impl UniversalSlaveRuntime {
         self.echo_frame = ArgTransferFrame::default();
         self.task_count = 0;
         self.peripheral_profile = ActivePeripheralProfile::default();
-        for slot in &mut self.tasks {
-            *slot = None;
-        }
+        self.tasks.fill(None);
     }
 
     /// Process one cyclic EtherCAT wire exchange (`rx_wire` = Master->Slave, `tx_wire` = Slave->Master).
@@ -586,7 +591,10 @@ impl UniversalSlaveRuntime {
                             LkMotorCmd::BroadcastCurrent { .. } => {
                                 LkMotorCmd::BroadcastCurrent { currents: [0; 4] }
                             }
-                            _ => LkMotorCmd::Torque { enable: 0, torque: 0 },
+                            _ => LkMotorCmd::Torque {
+                                enable: 0,
+                                torque: 0,
+                            },
                         };
                         *last_cmd = safe;
                         let _ = out.push_can(encode_lk_can_frame(
@@ -643,17 +651,17 @@ impl UniversalSlaveRuntime {
                         });
                     }
                 }
-                TaskRuntimeState::ExternalPwm { cfg, last_cmd } => {
-                    if cfg.connection_lost_write_action == ConnectionLostAction::ResetToDefault {
-                        let ch = [cfg.init_value; 16];
-                        last_cmd.channels = ch;
-                        let _ = out.push_ext_pwm(ExternalPwmOutputFrame {
-                            uart_id: cfg.uart_id,
-                            pwm_period_us: cfg.pwm_period,
-                            channel_num: cfg.channel_num,
-                            channels: ch,
-                        });
-                    }
+                TaskRuntimeState::ExternalPwm { cfg, last_cmd }
+                    if cfg.connection_lost_write_action == ConnectionLostAction::ResetToDefault =>
+                {
+                    let ch = [cfg.init_value; 16];
+                    last_cmd.channels = ch;
+                    let _ = out.push_ext_pwm(ExternalPwmOutputFrame {
+                        uart_id: cfg.uart_id,
+                        pwm_period_us: cfg.pwm_period,
+                        channel_num: cfg.channel_num,
+                        channels: ch,
+                    });
                 }
                 _ => {}
             }
@@ -783,12 +791,10 @@ impl UniversalSlaveRuntime {
                 TaskRuntimeState::CanPmu {
                     raw6,
                     offline_ticks,
-                } => {
+                } if frame.len >= 6 && (frame.extended || frame.id == 0x301) => {
                     // UAVCAN BatteryInfo / AIM CAN PMU frame (`len >= 6`, extended or std PMU ID)
-                    if frame.len >= 6 && (frame.extended || frame.id == 0x301) {
-                        raw6.copy_from_slice(&frame.data[0..6]);
-                        *offline_ticks = 0;
-                    }
+                    raw6.copy_from_slice(&frame.data[0..6]);
+                    *offline_ticks = 0;
                 }
                 _ => {}
             }
@@ -928,10 +934,14 @@ impl UniversalSlaveRuntime {
             let rlen = kind.pdo_read_len();
             let wlen = kind.pdo_write_len();
             if read_cursor + rlen > self.spec.slave_to_master_buf_len {
-                return Err(PdoError::InvalidParameter("TxPDO layout exceeds module limit"));
+                return Err(PdoError::InvalidParameter(
+                    "TxPDO layout exceeds module limit",
+                ));
             }
             if write_cursor + wlen > self.spec.master_to_slave_buf_len {
-                return Err(PdoError::InvalidParameter("RxPDO layout exceeds module limit"));
+                return Err(PdoError::InvalidParameter(
+                    "RxPDO layout exceeds module limit",
+                ));
             }
             match kind {
                 TaskKind::DjiRc => profile.rc_mode = Some(RcProtocolMode::Dbus),
@@ -942,23 +952,47 @@ impl UniversalSlaveRuntime {
                 TaskKind::Dshot(c) => profile.dshot = Some(c),
                 TaskKind::ExternalPwm(c) => profile.ext_pwm = Some(c),
                 TaskKind::DjiMotor(c) => {
-                    if c.can_inst == 2 { profile.can2_active = true; } else { profile.can1_active = true; }
+                    if c.can_inst == 2 {
+                        profile.can2_active = true;
+                    } else {
+                        profile.can1_active = true;
+                    }
                 }
                 TaskKind::DmMotor(c) => {
-                    if c.can_inst == 2 { profile.can2_active = true; } else { profile.can1_active = true; }
+                    if c.can_inst == 2 {
+                        profile.can2_active = true;
+                    } else {
+                        profile.can1_active = true;
+                    }
                 }
                 TaskKind::LkMotor(c) => {
-                    if c.can_inst == 2 { profile.can2_active = true; } else { profile.can1_active = true; }
+                    if c.can_inst == 2 {
+                        profile.can2_active = true;
+                    } else {
+                        profile.can1_active = true;
+                    }
                 }
                 TaskKind::DdMotor(c) => {
-                    if c.can_inst == 2 { profile.can2_active = true; } else { profile.can1_active = true; }
+                    if c.can_inst == 2 {
+                        profile.can2_active = true;
+                    } else {
+                        profile.can1_active = true;
+                    }
                     profile.dd_can_baudrate = Some(c.can_baudrate);
                 }
                 TaskKind::HipnucImuCan(c) => {
-                    if c.can_inst == 2 { profile.can2_active = true; } else { profile.can1_active = true; }
+                    if c.can_inst == 2 {
+                        profile.can2_active = true;
+                    } else {
+                        profile.can1_active = true;
+                    }
                 }
                 TaskKind::SuperCap(c) => {
-                    if c.can_inst == 2 { profile.can2_active = true; } else { profile.can1_active = true; }
+                    if c.can_inst == 2 {
+                        profile.can2_active = true;
+                    } else {
+                        profile.can1_active = true;
+                    }
                 }
                 TaskKind::CanPmu => {
                     profile.can1_active = true;
@@ -996,10 +1030,10 @@ impl UniversalSlaveRuntime {
                 TaskRuntimeState::DjiMotor {
                     offline_ticks, fb, ..
                 } => {
-                    for i in 0..4 {
-                        offline_ticks[i] = offline_ticks[i].saturating_add(1);
-                        if offline_ticks[i] >= DEFAULT_DEVICE_TIMEOUT_TICKS {
-                            fb.motors[i].online = 0;
+                    for (tick, motor) in offline_ticks.iter_mut().zip(&mut fb.motors) {
+                        *tick = tick.saturating_add(1);
+                        if *tick >= DEFAULT_DEVICE_TIMEOUT_TICKS {
+                            motor.online = 0;
                         }
                     }
                 }
@@ -1010,9 +1044,9 @@ impl UniversalSlaveRuntime {
                     offline_ticks,
                     ..
                 } => {
-                    for i in 0..4 {
-                        offline_ticks[i] = offline_ticks[i].saturating_add(1);
-                        if offline_ticks[i] >= DEFAULT_DEVICE_TIMEOUT_TICKS {
+                    for (i, tick) in offline_ticks.iter_mut().enumerate() {
+                        *tick = tick.saturating_add(1);
+                        if *tick >= DEFAULT_DEVICE_TIMEOUT_TICKS {
                             if cfg.control_type.is_broadcast() {
                                 multi_fb.motors[i].online = 0;
                             } else if i == 0 {
@@ -1024,10 +1058,10 @@ impl UniversalSlaveRuntime {
                 TaskRuntimeState::DdMotor {
                     offline_ticks, fb, ..
                 } => {
-                    for i in 0..4 {
-                        offline_ticks[i] = offline_ticks[i].saturating_add(1);
-                        if offline_ticks[i] >= DEFAULT_DEVICE_TIMEOUT_TICKS {
-                            fb.motors[i].online = 0;
+                    for (tick, motor) in offline_ticks.iter_mut().zip(&mut fb.motors) {
+                        *tick = tick.saturating_add(1);
+                        if *tick >= DEFAULT_DEVICE_TIMEOUT_TICKS {
+                            motor.online = 0;
                         }
                     }
                 }
@@ -1152,10 +1186,9 @@ impl UniversalSlaveRuntime {
                             }
                             currents[i] = match cfg.motors[i].control_type {
                                 DjiControlType::Current => c.cmd,
-                                DjiControlType::Speed => {
-                                    speed_pids[i].update(c.cmd as f32, fb.motors[i].rpm as f32)
-                                        as i16
-                                }
+                                DjiControlType::Speed => speed_pids[i]
+                                    .update(c.cmd as f32, fb.motors[i].rpm as f32)
+                                    as i16,
                                 DjiControlType::SingleRoundPosition => {
                                     let target_rpm = angle_pids[i]
                                         .update_single_round_ecd(c.cmd, fb.motors[i].ecd);
@@ -1430,7 +1463,9 @@ mod tests {
 
     #[test]
     fn onboard_dji_position_pid_damiao_dshot_extpwm_and_reboot() {
-        use aim_ecat_protocol::devices::damiao::{DamiaoLimits, DamiaoMitCmd, DmControlType, DmMotorCmd};
+        use aim_ecat_protocol::devices::damiao::{
+            DamiaoLimits, DamiaoMitCmd, DmControlType, DmMotorCmd,
+        };
         use aim_ecat_protocol::devices::dji::{DjiMotorSlotConfig, PidParams};
 
         let tasks = [
@@ -1548,7 +1583,9 @@ mod tests {
         rx[0] = 5;
         let mut dji_cmd = DjiMotorGroupCmd::default();
         dji_cmd.motors[0] = DjiMotorCmd { enable: 1, cmd: 10 };
-        dji_cmd.encode_pdo(&mut rx[1..], 0, [true, false, false, false]).unwrap();
+        dji_cmd
+            .encode_pdo(&mut rx[1..], 0, [true, false, false, false])
+            .unwrap();
         let dm_cmd = DmMotorCmd::Mit(DamiaoMitCmd {
             enable: 1,
             pos_rad: 1.0,
@@ -1557,9 +1594,18 @@ mod tests {
             kd: 1.0,
             torque_nm: 0.0,
         });
-        dm_cmd.encode_pdo(&mut rx[1..], 3, &DamiaoLimits::default()).unwrap();
-        DshotCmd { channels: [1046, 500, 0, 0] }.encode_pdo(&mut rx[1..], 12).unwrap();
-        let mut ext = ExternalPwmCmd { channel_num: 4, channels: [0; 16] };
+        dm_cmd
+            .encode_pdo(&mut rx[1..], 3, &DamiaoLimits::default())
+            .unwrap();
+        DshotCmd {
+            channels: [1046, 500, 0, 0],
+        }
+        .encode_pdo(&mut rx[1..], 12)
+        .unwrap();
+        let mut ext = ExternalPwmCmd {
+            channel_num: 4,
+            channels: [0; 16],
+        };
         ext.channels[0..4].copy_from_slice(&[1100, 1500, 1900, 1500]);
         ext.encode_pdo(&mut rx[1..], 20).unwrap();
 
@@ -1567,10 +1613,16 @@ mod tests {
         rt.on_pdo_exchange(&rx, &mut tx, &mut out);
         assert_eq!(out.can_frames().len(), 2);
         assert_eq!(out.can_frames()[0].id, 0x200);
-        assert_eq!(i16::from_be_bytes([out.can_frames()[0].data[0], out.can_frames()[0].data[1]]), 200);
+        assert_eq!(
+            i16::from_be_bytes([out.can_frames()[0].data[0], out.can_frames()[0].data[1]]),
+            200
+        );
         assert_eq!(out.can_frames()[1].id, 0x01);
         assert_eq!(out.can_frames()[1].data, crate::devices::DM_ENABLE_PAYLOAD);
-        assert_eq!(out.dshot_frames()[0].packets[0], encode_dshot_packet(1046, false));
+        assert_eq!(
+            out.dshot_frames()[0].packets[0],
+            encode_dshot_packet(1046, false)
+        );
         let mut uart_wire = [0u8; 32];
         let uart_len = out.ext_pwm_frames()[0].encode_uart_frame(&mut uart_wire);
         assert_eq!(uart_len, 5 + 4 * 2 + 1);

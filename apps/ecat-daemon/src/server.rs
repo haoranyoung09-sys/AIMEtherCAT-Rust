@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use aim_bridge_ros2::{
     BRIDGE_PROTOCOL_VERSION, BridgeError, ClientMessage, Ros2BridgeRouter, ServerMessage,
 };
-use aim_ecat_master::{BusSnapshot, DoubleBuffer, EcatMaster, EcatState, MasterError, RtConfig, TransportBackend};
+use aim_ecat_master::{
+    BusSnapshot, CyclicTimer, DoubleBuffer, EcatMaster, EcatState, MasterError, RtConfig,
+    TransportBackend,
+};
 use aim_ecat_protocol::config::TopologyConfig;
 use aim_ecat_protocol::devices::TaskCommand;
 use thiserror::Error;
@@ -59,7 +62,6 @@ enum DaemonCommand {
         cmd: TaskCommand,
     },
     Heartbeat,
-    EmergencyStop,
 }
 
 /// Running handle for a spawned `ecat-daemon` instance (RT loop + `127.0.0.1` server).
@@ -126,13 +128,14 @@ pub fn start_daemon<B: TransportBackend + 'static>(
         "All EtherCAT slaves ready; starting 1 kHz cyclic thread"
     );
 
-    let shared_snapshot = Arc::new(DoubleBuffer::new(master.read_snapshot()));
+    let shared_snapshot = master.shared_snapshot();
     let shutdown = Arc::new(AtomicBool::new(false));
+    let estop_requested = Arc::new(AtomicBool::new(false));
     let (cmd_tx, cmd_rx) = mpsc::sync_channel::<DaemonCommand>(CMD_QUEUE_CAPACITY);
 
     // 1. Dedicated real-time cyclic EtherCAT master thread
     let rt_shutdown = Arc::clone(&shutdown);
-    let rt_snapshot = Arc::clone(&shared_snapshot);
+    let rt_estop = Arc::clone(&estop_requested);
     let rt_cpu = topology.rt_cpu;
     let cycle_period = Duration::from_micros(topology.cycle_us);
     let auto_kick = cfg.auto_kick_watchdog;
@@ -146,30 +149,36 @@ pub fn start_daemon<B: TransportBackend + 'static>(
             };
             rt_cfg.apply_current_thread();
 
-            let mut next_tick = Instant::now();
+            let mut timer = CyclicTimer::new(cycle_period);
             let mut health_divider = 0u32;
+            let mut prev_wkc_dropped = false;
 
             while !rt_shutdown.load(Ordering::Acquire) {
-                // Drain bounded commands without blocking the RT loop
-                for _ in 0..128 {
-                    match cmd_rx.try_recv() {
-                        Ok(DaemonCommand::WriteTask {
-                            slave_pos,
-                            task_index,
-                            cmd,
-                        }) => {
-                            if let Err(e) = master.write_task_command(slave_pos, task_index, &cmd) {
-                                warn!(slave_pos, task_index, error = %e, "Failed to apply ROS 2 command");
+                // Atomic lock-free EmergencyStop preempts all queued motor commands
+                if rt_estop.swap(false, Ordering::AcqRel) {
+                    while cmd_rx.try_recv().is_ok() {}
+                    master.emergency_stop();
+                } else {
+                    // Drain bounded commands without blocking the RT loop
+                    for _ in 0..128 {
+                        match cmd_rx.try_recv() {
+                            Ok(DaemonCommand::WriteTask {
+                                slave_pos,
+                                task_index,
+                                cmd,
+                            }) => {
+                                if let Err(e) =
+                                    master.write_task_command(slave_pos, task_index, &cmd)
+                                {
+                                    warn!(slave_pos, task_index, error = %e, "Failed to apply ROS 2 command");
+                                }
                             }
+                            Ok(DaemonCommand::Heartbeat) => {
+                                master.kick_watchdog();
+                            }
+                            Err(mpsc::TryRecvError::Empty)
+                            | Err(mpsc::TryRecvError::Disconnected) => break,
                         }
-                        Ok(DaemonCommand::Heartbeat) => {
-                            master.kick_watchdog();
-                        }
-                        Ok(DaemonCommand::EmergencyStop) => {
-                            master.emergency_stop();
-                        }
-                        Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => break,
                     }
                 }
 
@@ -182,34 +191,32 @@ pub fn start_daemon<B: TransportBackend + 'static>(
                         error!(error = %e, "EtherCAT cyclic step failed");
                     }
 
+                    // Trigger recovery immediately on leading WKC-drop edge, then rate-limit
+                    // probes to 5 Hz so an unplugged slave never hammers the 1 kHz bus.
+                    let wkc_dropped = master.last_wkc() < master.expected_wkc();
+                    let wkc_dropped_edge = wkc_dropped && !prev_wkc_dropped;
+                    prev_wkc_dropped = wkc_dropped;
+
                     health_divider = health_divider.wrapping_add(1);
-                    if health_divider % 100 == 0 || master.last_wkc() < master.expected_wkc() {
-                        if let Err(e) = master.check_health_and_recover() {
-                            warn!(error = %e, "EtherCAT health recovery error");
-                        }
+                    if (wkc_dropped_edge || health_divider.is_multiple_of(200))
+                        && let Err(e) = master.check_health_and_recover()
+                    {
+                        warn!(error = %e, "EtherCAT health recovery error");
                     }
-
-                    rt_snapshot.write(master.read_snapshot());
                 }
 
-                next_tick += cycle_period;
-                let now = Instant::now();
-                if next_tick > now {
-                    thread::sleep(next_tick - now);
-                } else {
-                    next_tick = now;
-                }
+                timer.wait_next();
             }
 
             if let Err(e) = master.shutdown() {
                 error!(error = %e, "Failed to cleanly shut down EtherCAT master");
             }
-            rt_snapshot.write(master.read_snapshot());
             info!("EtherCAT RT cyclic thread exited safely");
         })?;
 
     // 2. Non-RT 127.0.0.1 authenticated bridge accept loop
     let accept_shutdown = Arc::clone(&shutdown);
+    let accept_estop = Arc::clone(&estop_requested);
     let active_clients = Arc::new(AtomicUsize::new(0));
     let auth_token = cfg.auth_token;
 
@@ -243,6 +250,7 @@ pub fn start_daemon<B: TransportBackend + 'static>(
                         let client_router = Arc::clone(&router);
                         let client_snapshot = Arc::clone(&shared_snapshot);
                         let client_shutdown = Arc::clone(&accept_shutdown);
+                        let client_estop = Arc::clone(&accept_estop);
                         let client_token = auth_token.clone();
                         let client_cmd_tx = cmd_tx.clone();
 
@@ -256,6 +264,7 @@ pub fn start_daemon<B: TransportBackend + 'static>(
                                     client_router,
                                     client_snapshot,
                                     client_cmd_tx,
+                                    client_estop,
                                     client_shutdown,
                                 );
                                 client_counter.fetch_sub(1, Ordering::AcqRel);
@@ -316,6 +325,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut String) -> io::Result
     Ok(n)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_client(
     stream: TcpStream,
     peer: SocketAddr,
@@ -323,6 +333,7 @@ fn handle_client(
     router: Arc<Ros2BridgeRouter>,
     shared_snapshot: Arc<DoubleBuffer<BusSnapshot>>,
     cmd_tx: mpsc::SyncSender<DaemonCommand>,
+    estop_requested: Arc<AtomicBool>,
     daemon_shutdown: Arc<AtomicBool>,
 ) {
     let _ = stream.set_nodelay(true);
@@ -425,14 +436,19 @@ fn handle_client(
                 let period = Duration::from_micros(1_000_000 / u64::from(hz));
                 let start = Instant::now();
 
-                let snap = tx_snapshot.read();
-                if snap.cycle_count != last_cycle {
-                    last_cycle = snap.cycle_count;
-                    let frame = tx_router.snapshot_to_telemetry(&snap);
-                    if send_server_msg(&tx_writer, &ServerMessage::Telemetry(frame)).is_err() {
-                        tx_closed.store(true, Ordering::Release);
-                        break;
+                let maybe_frame = tx_snapshot.read_with(|snap| {
+                    if snap.cycle_count != last_cycle {
+                        last_cycle = snap.cycle_count;
+                        Some(tx_router.snapshot_to_telemetry(snap))
+                    } else {
+                        None
                     }
+                });
+                if let Some(frame) = maybe_frame
+                    && send_server_msg(&tx_writer, &ServerMessage::Telemetry(frame)).is_err()
+                {
+                    tx_closed.store(true, Ordering::Release);
+                    break;
                 }
 
                 let elapsed = start.elapsed();
@@ -495,11 +511,9 @@ fn handle_client(
                     }
                     Ok(ClientMessage::EmergencyStop) => {
                         warn!(%peer, "Received EmergencyStop command from bridge client");
-                        let _ = cmd_tx.send(DaemonCommand::EmergencyStop);
-                        let _ = send_server_msg(
-                            &writer,
-                            &ServerMessage::EmergencyStopAck { ok: true },
-                        );
+                        estop_requested.store(true, Ordering::Release);
+                        let _ =
+                            send_server_msg(&writer, &ServerMessage::EmergencyStopAck { ok: true });
                     }
                     Ok(ClientMessage::GetManifest) => {
                         let _ = send_server_msg(
@@ -531,8 +545,7 @@ fn handle_client(
                 }
             }
             Err(ref e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::TimedOut =>
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
             {
                 continue;
             }
@@ -690,6 +703,64 @@ mod tests {
             }
             assert!(got_estop_ack, "expected EmergencyStopAck");
         }
+
+        daemon.join();
+    }
+
+    #[test]
+    fn emergency_stop_preempts_saturated_command_queue() {
+        let topo = TopologyConfig::from_yaml_str(BENCH_YAML).unwrap();
+        let secret = "estop-preempt-token-0123456789ab";
+        let auth_token = AuthToken::from_secret(secret).unwrap();
+
+        let daemon = start_daemon(
+            topo,
+            MockBackend::new(),
+            DaemonConfig {
+                port: 0,
+                auth_token,
+                auto_kick_watchdog: true,
+            },
+        )
+        .unwrap();
+
+        let mut s = TcpStream::connect(daemon.local_addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+
+        send_json(
+            &mut s,
+            &ClientMessage::Auth {
+                token: secret.into(),
+            },
+        );
+        assert!(matches!(recv_json(&mut r), ServerMessage::AuthOk { .. }));
+
+        // Saturate the bounded command queue with high-torque commands
+        let cmd = ClientMessage::PublishCommand {
+            topic: "/ecat/sn4587574/app1/write".into(),
+            payload: Ros2WritePayload::WriteDjiMotor {
+                enable: [1, 0, 0, 0],
+                cmd: [2000, 0, 0, 0],
+            },
+        };
+        for _ in 0..300 {
+            send_json(&mut s, &cmd);
+        }
+
+        // Atomic EmergencyStop MUST succeed immediately without blocking on the full queue
+        send_json(&mut s, &ClientMessage::EmergencyStop);
+        let mut got_ack = false;
+        for _ in 0..320 {
+            if let ServerMessage::EmergencyStopAck { ok: true } = recv_json(&mut r) {
+                got_ack = true;
+                break;
+            }
+        }
+        assert!(
+            got_ack,
+            "EmergencyStop must never block behind a full command queue"
+        );
 
         daemon.join();
     }

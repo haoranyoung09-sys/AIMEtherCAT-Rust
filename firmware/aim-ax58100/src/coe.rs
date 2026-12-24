@@ -260,7 +260,11 @@ fn write_sdo_abort(index: u16, subindex: u8, code: u32, out: &mut [u8]) -> usize
 }
 
 /// Helper to build a master-side CoE SDO Expedited Upload Request mailbox frame (16 bytes).
-pub fn build_sdo_upload_request(index: u16, subindex: u8, counter: u8) -> [u8; MIN_COE_SDO_FRAME_LEN] {
+pub fn build_sdo_upload_request(
+    index: u16,
+    subindex: u8,
+    counter: u8,
+) -> [u8; MIN_COE_SDO_FRAME_LEN] {
     let mut buf = [0u8; MIN_COE_SDO_FRAME_LEN];
     buf[0..2].copy_from_slice(&((COE_HEADER_LEN + SDO_HEADER_LEN) as u16).to_le_bytes());
     buf[5] = MBX_TYPE_COE | ((counter & 0x07) << 4);
@@ -305,7 +309,10 @@ mod tests {
         let req_sn = build_sdo_upload_request(0x1018, 0x04, 1);
         let len = handle_coe_mailbox(&req_sn, &mut resp, &mut rt).unwrap();
         assert_eq!(len, 16);
-        assert_eq!(u32::from_le_bytes([resp[12], resp[13], resp[14], resp[15]]), 4587574);
+        assert_eq!(
+            u32::from_le_bytes([resp[12], resp[13], resp[14], resp[15]]),
+            4587574
+        );
 
         // Read 0x1008:00 (Device Name via normal upload)
         let req_name = build_sdo_upload_request(0x1008, 0x00, 2);

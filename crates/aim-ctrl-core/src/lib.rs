@@ -12,7 +12,9 @@ pub mod algo;
 pub mod hal;
 pub mod kinematics;
 
-pub use algo::{LowPassFilter, PidConfig, PidController, RampLimiter, wrap_angle_rad, wrap_encoder_8192};
+pub use algo::{
+    LowPassFilter, PidConfig, PidController, RampLimiter, wrap_angle_rad, wrap_encoder_8192,
+};
 pub use hal::{ChassisFeedback, GimbalFeedback, RcControlInput, RobotHal};
 pub use kinematics::{
     ChassisTwist, MecanumGeometry, MecanumKinematics, OmniKinematics, PowerLimitConfig,

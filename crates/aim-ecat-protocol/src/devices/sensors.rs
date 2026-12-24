@@ -226,8 +226,9 @@ impl SuperCapTaskConfig {
 
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid SuperCap connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid SuperCap connection_lost_write_action"),
+        )?;
         Ok(Self {
             connection_lost_write_action,
             can_inst: r.read_u8()?,

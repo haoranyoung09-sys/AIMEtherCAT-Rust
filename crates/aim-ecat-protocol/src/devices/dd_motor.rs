@@ -79,8 +79,9 @@ impl DdMotorTaskConfig {
     pub fn decode_sdo_args(r: &mut ByteReader<'_>) -> Result<Self, PdoError> {
         let can_baudrate = r.read_u8()?;
         let action_raw = r.read_u8()?;
-        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw)
-            .ok_or(PdoError::InvalidParameter("invalid DD connection_lost_write_action"))?;
+        let connection_lost_write_action = ConnectionLostAction::from_u8(action_raw).ok_or(
+            PdoError::InvalidParameter("invalid DD connection_lost_write_action"),
+        )?;
         let control_period = r.read_u16()?;
         let can_packet_id = r.read_u32()?;
         let mut motors = [DdMotorSlotConfig::default(); 4];

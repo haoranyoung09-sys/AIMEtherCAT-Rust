@@ -241,8 +241,14 @@ mod tests {
     #[test]
     fn binary_ipc_frame_and_dji_cmd_roundtrip_and_crc_detect() {
         let mut cmd = DjiMotorGroupCmd::default();
-        cmd.motors[0] = DjiMotorCmd { enable: 1, cmd: 1200 };
-        cmd.motors[2] = DjiMotorCmd { enable: 1, cmd: -800 };
+        cmd.motors[0] = DjiMotorCmd {
+            enable: 1,
+            cmd: 1200,
+        };
+        cmd.motors[2] = DjiMotorCmd {
+            enable: 1,
+            cmd: -800,
+        };
         let ipc_cmd = IpcDjiCommand {
             slave_pos: 0,
             task_index: 1,
@@ -260,6 +266,9 @@ mod tests {
         // Corrupt a payload byte -> CRC-32 MUST reject
         let mut bad = wire;
         bad[IPC_HEADER_LEN] ^= 0xFF;
-        assert!(matches!(decode_frame(&bad), Err(IpcError::CrcMismatch { .. })));
+        assert!(matches!(
+            decode_frame(&bad),
+            Err(IpcError::CrcMismatch { .. })
+        ));
     }
 }

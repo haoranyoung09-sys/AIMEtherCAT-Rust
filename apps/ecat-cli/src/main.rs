@@ -9,15 +9,13 @@
 //! - `jog`:        Safely jog a configured DJI / DM / LK / DD motor with bounded output
 //! - `export-sii`: Generate a ready-to-flash ETG.1000 AX58100 SII EEPROM binary image
 
-mod firmware_backend;
-
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use aim_ax58100::sii::{generate_ax58100_sii, sii_crc8_valid};
 use aim_ecat_master::backend::TransportBackend;
-use aim_ecat_master::{EcatMaster, MockBackend, RtConfig};
+use aim_ecat_master::{EcatMaster, FirmwareSimBackend, MockBackend, RtConfig};
 use aim_ecat_protocol::config::TopologyConfig;
 use aim_ecat_protocol::devices::damiao::{DamiaoMitCmd, DmControlType, DmMotorCmd};
 use aim_ecat_protocol::devices::dd_motor::{DdMotorCmd, DdMotorGroupCmd};
@@ -26,7 +24,6 @@ use aim_ecat_protocol::devices::lk_motor::{LkControlType, LkMotorCmd, LkMotorFee
 use aim_ecat_protocol::devices::{TaskCommand, TaskFeedback, TaskKind};
 use aim_ecat_protocol::pdo::AimModuleSpec;
 use clap::{Parser, Subcommand, ValueEnum};
-use firmware_backend::FirmwareSimBackend;
 use tracing::info;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -176,13 +173,7 @@ fn format_feedback(fb: &TaskFeedback) -> String {
         }
         TaskFeedback::DmMotor(m) => format!(
             "DM[on={},st={:?},pos={:.3},vel={:.2},tau={:.2},T={}/{}C]",
-            m.online,
-            m.state,
-            m.pos_rad,
-            m.vel_rad_s,
-            m.torque_nm,
-            m.temp_mos_c,
-            m.temp_rotor_c
+            m.online, m.state, m.pos_rad, m.vel_rad_s, m.torque_nm, m.temp_mos_c, m.temp_rotor_c
         ),
         TaskFeedback::LkMotor(lk) => match lk {
             LkMotorFeedback::Single(m) => format!(
@@ -247,7 +238,13 @@ fn format_feedback(fb: &TaskFeedback) -> String {
         ),
         TaskFeedback::DjiRc(rc) => format!(
             "DJIRC[on={},L=({:.2},{:.2}),R=({:.2},{:.2}),sw=({:?},{:?})]",
-            rc.online, rc.left_x, rc.left_y, rc.right_x, rc.right_y, rc.left_switch, rc.right_switch
+            rc.online,
+            rc.left_x,
+            rc.left_y,
+            rc.right_x,
+            rc.right_y,
+            rc.left_switch,
+            rc.right_switch
         ),
         TaskFeedback::SbusRc(rc) => format!(
             "SBUS[on={},ch0..4={:?},fs={}]",
@@ -276,10 +273,7 @@ fn format_feedback(fb: &TaskFeedback) -> String {
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_max_level(aim_ecat_master::parse_rust_log_level())
         .init();
 
     let cli = Cli::parse();
@@ -400,7 +394,10 @@ fn main() {
                     return;
                 }
                 Err(err) => {
-                    eprintln!("Failed to open Linux raw EtherCAT NIC '{}': {err}", topology.interface);
+                    eprintln!(
+                        "Failed to open Linux raw EtherCAT NIC '{}': {err}",
+                        topology.interface
+                    );
                     std::process::exit(1);
                 }
             }
@@ -423,11 +420,7 @@ fn main() {
     }
 }
 
-fn run_with_backend<B: TransportBackend>(
-    topology: TopologyConfig,
-    backend: B,
-    command: Commands,
-) {
+fn run_with_backend<B: TransportBackend>(topology: TopologyConfig, backend: B, command: Commands) {
     let cycle_period = Duration::from_micros(topology.cycle_us);
     let mut master = EcatMaster::new(topology.clone(), backend);
     if let Err(err) = master.start() {
@@ -467,7 +460,9 @@ fn run_with_backend<B: TransportBackend>(
             print_every,
         } => {
             match master.wait_until_ready(2000) {
-                Ok(n) => println!("All slaves reached SLAVE_CONFIRM_READY in {n} handshake cycles."),
+                Ok(n) => {
+                    println!("All slaves reached SLAVE_CONFIRM_READY in {n} handshake cycles.")
+                }
                 Err(err) => {
                     eprintln!("Handshake failed: {err}");
                     let _ = master.shutdown();
@@ -692,7 +687,11 @@ fn run_with_backend<B: TransportBackend>(
 
             if let Some(snap) = master.read_snapshot().slaves.get(slave) {
                 for t in &snap.tasks {
-                    println!("Final feedback {}: {}", t.app_name, format_feedback(&t.feedback));
+                    println!(
+                        "Final feedback {}: {}",
+                        t.app_name,
+                        format_feedback(&t.feedback)
+                    );
                 }
             }
 

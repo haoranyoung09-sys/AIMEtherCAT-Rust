@@ -2,22 +2,18 @@
 //! `127.0.0.1`-only NDJSON bridge endpoint for ROS 2 (`aim_ecat_ros2_bridge`).
 
 mod auth;
-mod firmware_backend;
 mod server;
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use aim_ecat_master::MockBackend;
+use aim_ecat_master::{FirmwareSimBackend, MockBackend};
 use aim_ecat_protocol::config::TopologyConfig;
 use clap::{Parser, ValueEnum};
 use tracing::{error, info};
 
 use crate::auth::AuthToken;
-use crate::firmware_backend::FirmwareSimBackend;
 use crate::server::{DaemonConfig, start_daemon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -72,10 +68,7 @@ struct Cli {
 
 fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_max_level(aim_ecat_master::parse_rust_log_level())
         .init();
 
     let cli = Cli::parse();
@@ -120,6 +113,8 @@ fn main() {
             }
         }
     };
+
+    aim_ecat_master::install_shutdown_handler();
 
     let daemon_cfg = DaemonConfig {
         port: cli.port,
@@ -172,11 +167,9 @@ fn main() {
         "ecat-daemon running (press Ctrl-C to stop safely)"
     );
 
-    // Park main thread cleanly; OS termination / Ctrl-C will stop the process.
-    // On platforms where we want clean shutdown from tests/embedded hosts, use `DaemonHandle::join`.
-    let keep_running = Arc::new(AtomicBool::new(true));
-    while keep_running.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(250));
+    while !aim_ecat_master::shutdown_requested() {
+        thread::sleep(Duration::from_millis(50));
     }
+    info!("Shutdown signal received; stopping ecat-daemon safely");
     handle.join();
 }

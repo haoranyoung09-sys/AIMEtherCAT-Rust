@@ -15,6 +15,7 @@ extern "C" {
 #define AIM_ERR_MASTER -4
 #define AIM_ERR_NOT_FOUND -5
 #define AIM_ERR_UNSUPPORTED_OS -6
+#define AIM_ERR_PANIC -7
 
 typedef struct AimMasterHandle AimMasterHandle;
 

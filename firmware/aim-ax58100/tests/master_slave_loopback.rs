@@ -82,7 +82,8 @@ impl TransportBackend for FirmwareLoopbackBackend {
         for (i, cfg) in topology.slaves.iter().enumerate() {
             let idx = (i + 1) as u16;
             let spec = cfg.module_kind.spec();
-            self.nodes.push(RealFirmwareSlaveNode::new(idx, cfg.sn, spec));
+            self.nodes
+                .push(RealFirmwareSlaveNode::new(idx, cfg.sn, spec));
             out.push(DiscoveredSlave {
                 index: idx,
                 vendor_id: AIM_VENDOR_ID,
@@ -191,7 +192,10 @@ impl TransportBackend for FirmwareLoopbackBackend {
                 continue;
             }
             if let (Some(out), Some(inp)) = (outputs.get(i), inputs.get_mut(i)) {
-                node.controller.esc_mut().inner_mut().master_write_rxpdo(out);
+                node.controller
+                    .esc_mut()
+                    .inner_mut()
+                    .master_write_rxpdo(out);
                 node.poll_mcu();
                 node.controller.esc().inner().master_read_txpdo(inp);
                 wkc += 3;
@@ -228,11 +232,13 @@ fn master_and_stm32_rust_firmware_full_bench_closed_loop() {
     );
 
     // Inject real DJI motor CAN feedback (0x201) into the STM32 firmware
-    master.backend_mut().nodes[0].runtime.on_can_rx(&CanFrame::standard(
-        CanBusId::Can1,
-        0x201,
-        [0x08, 0x00, 0x03, 0xE8, 0x01, 0x90, 41, 0], // ecd=2048, rpm=1000, cur=400, temp=41
-    ));
+    master.backend_mut().nodes[0]
+        .runtime
+        .on_can_rx(&CanFrame::standard(
+            CanBusId::Can1,
+            0x201,
+            [0x08, 0x00, 0x03, 0xE8, 0x01, 0x90, 41, 0], // ecd=2048, rpm=1000, cur=400, temp=41
+        ));
 
     // Command motor 0 to 1500 raw current from the master
     let mut cmd = DjiMotorGroupCmd::default();
@@ -288,7 +294,9 @@ fn master_and_stm32_rust_firmware_large_pdo_robot_full() {
     let topo = TopologyConfig::from_yaml_str(yaml).unwrap();
 
     let mut master = EcatMaster::new(topo, FirmwareLoopbackBackend::new());
-    master.start().expect("Master start on Large PDO 0x04 failed");
+    master
+        .start()
+        .expect("Master start on Large PDO 0x04 failed");
 
     for _ in 0..150 {
         master.step().unwrap();
@@ -301,11 +309,17 @@ fn master_and_stm32_rust_firmware_large_pdo_robot_full() {
 
     // Verify CoE PDO mapping objects `0x1C00`, `0x1C12`, `0x1C13`, `0x1600`, `0x1A00` for Large PDO (0x04)
     let mut sdo_buf = [0u8; 16];
-    let n = master.backend_mut().sdo_read(1, 0x1A00, 0x00, &mut sdo_buf).unwrap();
+    let n = master
+        .backend_mut()
+        .sdo_read(1, 0x1A00, 0x00, &mut sdo_buf)
+        .unwrap();
     assert_eq!(n, 1);
     // 1 byte slave_status + 14 * 8 bytes (112B) = 15 mapped entries
     assert_eq!(sdo_buf[0], 15);
-    let n2 = master.backend_mut().sdo_read(1, 0x1600, 0x00, &mut sdo_buf).unwrap();
+    let n2 = master
+        .backend_mut()
+        .sdo_read(1, 0x1600, 0x00, &mut sdo_buf)
+        .unwrap();
     assert_eq!(n2, 1);
     // 1 byte master_status + 10 * 8 bytes (80B) = 11 mapped entries
     assert_eq!(sdo_buf[0], 11);

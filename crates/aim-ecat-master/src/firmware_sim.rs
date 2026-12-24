@@ -1,11 +1,9 @@
-//! `FirmwareSimBackend`: Runs `ecat-cli` directly against the real `#![no_std]` Rust STM32
-//! slave firmware stack (`aim-ax58100::Ax58100Controller` + `aim-slave-core::UniversalSlaveRuntime`)
-//! with a simulated CAN/UART peripheral plant responding to the firmware's emitted CAN frames.
+//! `FirmwareSimBackend`: Full pure-Rust STM32 slave firmware loopback simulator
+//! (`aim-ax58100::Ax58100Controller` + `aim-slave-core::UniversalSlaveRuntime`)
+//! with a virtual CAN/UART peripheral plant responding to emitted actuator frames.
 
 use aim_ax58100::sim::SimulatedAx58100;
 use aim_ax58100::{AlState, Ax58100Controller};
-use aim_ecat_master::backend::{DiscoveredSlave, TransportBackend};
-use aim_ecat_master::master::{EcatState, MasterError};
 use aim_ecat_protocol::config::{SlaveModuleConfig, TopologyConfig};
 use aim_ecat_protocol::devices::TaskKind;
 use aim_ecat_protocol::devices::imu::ImuFrame;
@@ -13,6 +11,9 @@ use aim_ecat_protocol::devices::rc::{DjiRcFrame, RcSwitch};
 use aim_ecat_protocol::pdo::AIM_VENDOR_ID;
 use aim_slave_core::{CanBusId, CanFrame, SlaveOutputs, UniversalSlaveRuntime};
 use tracing::info;
+
+use crate::backend::{DiscoveredSlave, TransportBackend};
+use crate::master::{EcatState, MasterError};
 
 struct VirtualPlant {
     tick: u64,
@@ -68,11 +69,11 @@ impl FirmwareNode {
         Ok(())
     }
 
-    /// Feed realistic CAN / UART responses back into the real STM32 firmware based on its emitted CAN frames.
+    /// Feed realistic CAN / UART responses back into the simulated STM32 firmware
+    /// based on its emitted actuator frames.
     fn step_virtual_plant(&mut self) {
         self.plant.tick = self.plant.tick.wrapping_add(1);
 
-        // React to emitted CAN frames from the STM32 firmware
         let mut emitted = [CanFrame::default(); 24];
         let count = self.outputs.can_frames().len().min(emitted.len());
         emitted[..count].copy_from_slice(&self.outputs.can_frames()[..count]);
@@ -85,7 +86,8 @@ impl FirmwareNode {
                             if !c.motors[i].is_enabled() {
                                 continue;
                             }
-                            let cur = i16::from_be_bytes([frame.data[i * 2], frame.data[i * 2 + 1]]);
+                            let cur =
+                                i16::from_be_bytes([frame.data[i * 2], frame.data[i * 2 + 1]]);
                             let target_rpm = cur as f32 * 0.5;
                             self.plant.dji_rpm[i] += (target_rpm - self.plant.dji_rpm[i]) * 0.15;
                             let d_ecd = (self.plant.dji_rpm[i] / 60.0) * 8192.0 * 0.001;
@@ -103,18 +105,22 @@ impl FirmwareNode {
                     }
                     TaskKind::LkMotor(c) if c.control_type.is_broadcast() && frame.id == 0x280 => {
                         for i in 0..4 {
-                            let cur = i16::from_le_bytes([frame.data[i * 2], frame.data[i * 2 + 1]]);
-                            self.plant.lk_spd[i] += (cur as f32 * 0.4 - self.plant.lk_spd[i]) * 0.15;
-                            self.plant.lk_ecd[i] =
-                                (self.plant.lk_ecd[i] + self.plant.lk_spd[i] * 0.05)
-                                    .rem_euclid(65536.0);
+                            let cur =
+                                i16::from_le_bytes([frame.data[i * 2], frame.data[i * 2 + 1]]);
+                            self.plant.lk_spd[i] +=
+                                (cur as f32 * 0.4 - self.plant.lk_spd[i]) * 0.15;
+                            self.plant.lk_ecd[i] = (self.plant.lk_ecd[i]
+                                + self.plant.lk_spd[i] * 0.05)
+                                .rem_euclid(65536.0);
                             let c_le = cur.to_le_bytes();
                             let s_le = (self.plant.lk_spd[i] as i16).to_le_bytes();
                             let e_le = (self.plant.lk_ecd[i] as u16).to_le_bytes();
                             self.runtime.on_can_rx(&CanFrame::standard(
                                 CanBusId::from_inst(c.can_inst),
                                 0x141 + i as u32,
-                                [0xA1, 35, c_le[0], c_le[1], s_le[0], s_le[1], e_le[0], e_le[1]],
+                                [
+                                    0xA1, 35, c_le[0], c_le[1], s_le[0], s_le[1], e_le[0], e_le[1],
+                                ],
                             ));
                         }
                     }
@@ -131,17 +137,26 @@ impl FirmwareNode {
                             || frame.id == u32::from(c.can_id) + 0x100
                             || frame.id == u32::from(c.can_id) + 0x200 =>
                     {
-                        let state_nibble = if frame.data == aim_slave_core::devices::DM_DISABLE_PAYLOAD {
-                            0x00
-                        } else {
-                            0x10
-                        };
+                        let state_nibble =
+                            if frame.data == aim_slave_core::devices::DM_DISABLE_PAYLOAD {
+                                0x00
+                            } else {
+                                0x10
+                            };
                         let id_nibble = (c.can_id & 0x0F) as u8;
-                        // Midpoint neutral position/vel/torque (0x8000 / 0x800 / 0x800) + 38C/40C
                         self.runtime.on_can_rx(&CanFrame::standard(
                             CanBusId::from_inst(c.can_inst),
                             u32::from(c.master_id),
-                            [state_nibble | id_nibble, 0x80, 0x00, 0x80, 0x08, 0x00, 38, 40],
+                            [
+                                state_nibble | id_nibble,
+                                0x80,
+                                0x00,
+                                0x80,
+                                0x08,
+                                0x00,
+                                38,
+                                40,
+                            ],
                         ));
                     }
                     _ => {}
@@ -149,7 +164,6 @@ impl FirmwareNode {
             }
         }
 
-        // Periodic sensor / RC inputs
         for task in &self.cfg.tasks {
             match task.kind {
                 TaskKind::HipnucImuCan(c) => {
@@ -167,9 +181,12 @@ impl FirmwareNode {
                         p2[..6].copy_from_slice(&buf[8..14]);
                         let mut p3 = [0u8; 8];
                         p3[..6].copy_from_slice(&buf[14..20]);
-                        self.runtime.on_can_rx(&CanFrame::standard(bus, c.packet1_id, p1));
-                        self.runtime.on_can_rx(&CanFrame::standard(bus, c.packet2_id, p2));
-                        self.runtime.on_can_rx(&CanFrame::standard(bus, c.packet3_id, p3));
+                        self.runtime
+                            .on_can_rx(&CanFrame::standard(bus, c.packet1_id, p1));
+                        self.runtime
+                            .on_can_rx(&CanFrame::standard(bus, c.packet2_id, p2));
+                        self.runtime
+                            .on_can_rx(&CanFrame::standard(bus, c.packet3_id, p3));
                     }
                 }
                 TaskKind::DjiRc => {
@@ -192,7 +209,8 @@ impl FirmwareNode {
     }
 }
 
-/// Real Rust STM32 Firmware (`aim-ax58100` + `aim-slave-core`) backend for `ecat-cli`.
+/// Shared pure-Rust STM32 firmware (`aim-ax58100` + `aim-slave-core`) transport backend
+/// used by both `ecat-cli` and `ecat-daemon` for full-stack host loopback verification.
 #[derive(Default)]
 pub struct FirmwareSimBackend {
     nodes: Vec<FirmwareNode>,
@@ -329,7 +347,7 @@ impl TransportBackend for FirmwareSimBackend {
     fn read_state(&mut self, slave_index: u16) -> Result<EcatState, MasterError> {
         let node = self
             .nodes
-            .iter()
+            .iter_mut()
             .find(|n| n.index == slave_index)
             .ok_or_else(|| MasterError::Transport("slave not found".into()))?;
         let raw = node.controller.esc().inner().master_read_al_status();
@@ -347,7 +365,10 @@ impl TransportBackend for FirmwareSimBackend {
                 continue;
             }
             if let (Some(out), Some(inp)) = (outputs.get(i), inputs.get_mut(i)) {
-                node.controller.esc_mut().inner_mut().master_write_rxpdo(out);
+                node.controller
+                    .esc_mut()
+                    .inner_mut()
+                    .master_write_rxpdo(out);
                 node.poll_mcu()?;
                 node.step_virtual_plant();
                 node.controller.esc().inner().master_read_txpdo(inp);
