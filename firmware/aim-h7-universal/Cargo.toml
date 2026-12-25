@@ -23,27 +23,30 @@ aim-ecat-protocol = { path = "../../crates/aim-ecat-protocol", default-features 
 aim-slave-core = { path = "../aim-slave-core", default-features = false }
 aim-ax58100 = { path = "../aim-ax58100", default-features = false }
 
-# Embassy async embedded runtime & STM32H7 HAL
-embassy-executor = { version = "0.7", features = ["arch-cortex-m", "executor-thread", "defmt"] }
-embassy-stm32 = { version = "0.2", features = ["defmt", "time-driver-tim2", "exti", "unstable-pac"] }
-embassy-time = { version = "0.4", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
-embassy-sync = { version = "0.6", features = ["defmt"] }
+# Embassy async embedded runtime & STM32H7 HAL (keep defmt out of HAL internals to save Flash)
+embassy-executor = { version = "0.7", features = ["arch-cortex-m", "executor-thread"] }
+embassy-stm32 = { version = "0.2", features = ["time-driver-tim2", "exti", "unstable-pac"] }
+embassy-time = { version = "0.4", features = ["tick-hz-32_768"] }
+embassy-sync = "0.6"
 embassy-futures = "0.1"
 
-# Cortex-M7 core, runtime startup, RTT logging & panic handler
+# Cortex-M7 core, runtime startup, RTT logging & minimal panic handler (no core::fmt::float bloat)
 cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "0.3"
 defmt-rtt = "0.4"
-panic-probe = { version = "0.3", features = ["print-defmt"] }
+panic-probe = "0.3"
 embedded-can = "0.4"
 
 [profile.dev]
 opt-level = 1
-debug = true
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
-debug = true
+debug = false

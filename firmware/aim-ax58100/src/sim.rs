@@ -217,6 +217,18 @@ impl SimulatedAx58100 {
             self.mem[usize::from(addr::SM0_BASE) + 5] &= !0x08;
             self.clear_al_event_bit(al_event::SM0_EVENT);
         }
+        let sm2_start = u16::from_le_bytes([
+            self.mem[usize::from(addr::SM2_BASE)],
+            self.mem[usize::from(addr::SM2_BASE) + 1],
+        ]);
+        let sm2_len = u16::from_le_bytes([
+            self.mem[usize::from(addr::SM2_BASE) + 2],
+            self.mem[usize::from(addr::SM2_BASE) + 3],
+        ]);
+        if sm2_len > 0 && start <= sm2_start && end >= sm2_start + sm2_len {
+            // Reading the end of SM2 clears SM2_EVENT just like ET1100/AX58100 hardware
+            self.clear_al_event_bit(al_event::SM2_EVENT);
+        }
         if start <= addr::AL_CONTROL && end > addr::AL_CONTROL {
             self.clear_al_event_bit(al_event::AL_CONTROL_EVENT);
         }

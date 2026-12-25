@@ -55,8 +55,8 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
-# CLI
-clap = { version = "4.5", features = ["derive"] }
+# CLI (minimal features: omit ANSI color and fuzzy-suggestion crates)
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
 [profile.dev]
 debug = "line-tables-only"

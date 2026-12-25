@@ -10,10 +10,14 @@ fn main() {
         (true, false) => "memory-h750.x",
         (false, true) => "memory-h723.x",
         (true, true) => {
-            panic!("Features `h750` and `h723` are mutually exclusive; pass `--no-default-features --features h723` for STM32H723.");
+            panic!(
+                "Features `h750` and `h723` are mutually exclusive; pass `--no-default-features --features h723` for STM32H723."
+            );
         }
         (false, false) => {
-            panic!("Enable exactly one MCU feature: `--features h750` or `--no-default-features --features h723`.");
+            panic!(
+                "Enable exactly one MCU feature: `--features h750` or `--no-default-features --features h723`."
+            );
         }
     };
 

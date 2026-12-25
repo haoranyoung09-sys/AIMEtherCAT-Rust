@@ -119,30 +119,49 @@ impl<SPI: EscSpiBus> Ax58100Spi<SPI> {
         let mut offset = 0usize;
         while offset < dst.len() {
             let chunk = (dst.len() - offset).min(MAX_SPI_BURST);
-            let mut tx_dummy = [0x00u8; MAX_SPI_BURST];
-            if offset + chunk == dst.len() {
-                tx_dummy[chunk - 1] = 0xFF;
-            }
-
             let burst_addr = addr.wrapping_add(offset as u16);
             let (hdr, hdr_len) = encode_spi_header(burst_addr, read_cmd);
             let mut hdr_rx = [0u8; 3];
             let ws_tx = [0xFFu8; 1];
             let mut ws_rx = [0u8; 1];
 
-            if self.use_wait_state {
-                let mut segs = [
-                    SpiSegment::Transfer(&mut hdr_rx[..hdr_len], &hdr[..hdr_len]),
-                    SpiSegment::Transfer(&mut ws_rx, &ws_tx),
-                    SpiSegment::Transfer(&mut dst[offset..offset + chunk], &tx_dummy[..chunk]),
-                ];
-                self.spi.transaction(&mut segs)?;
+            // Use an 8-byte stack buffer for register reads so `read_u8`/`read_u16` avoid
+            // zero-initializing 256 bytes on the stack per ESC register poll.
+            if chunk <= 8 {
+                let mut tx_small = [0x00u8; 8];
+                tx_small[chunk - 1] = 0xFF;
+                if self.use_wait_state {
+                    let mut segs = [
+                        SpiSegment::Transfer(&mut hdr_rx[..hdr_len], &hdr[..hdr_len]),
+                        SpiSegment::Transfer(&mut ws_rx, &ws_tx),
+                        SpiSegment::Transfer(&mut dst[offset..offset + chunk], &tx_small[..chunk]),
+                    ];
+                    self.spi.transaction(&mut segs)?;
+                } else {
+                    let mut segs = [
+                        SpiSegment::Transfer(&mut hdr_rx[..hdr_len], &hdr[..hdr_len]),
+                        SpiSegment::Transfer(&mut dst[offset..offset + chunk], &tx_small[..chunk]),
+                    ];
+                    self.spi.transaction(&mut segs)?;
+                }
             } else {
-                let mut segs = [
-                    SpiSegment::Transfer(&mut hdr_rx[..hdr_len], &hdr[..hdr_len]),
-                    SpiSegment::Transfer(&mut dst[offset..offset + chunk], &tx_dummy[..chunk]),
-                ];
-                self.spi.transaction(&mut segs)?;
+                let mut tx_dummy = [0x00u8; MAX_SPI_BURST];
+                // Terminate every CS#-framed SPI read burst with 0xFF on the final MOSI byte.
+                tx_dummy[chunk - 1] = 0xFF;
+                if self.use_wait_state {
+                    let mut segs = [
+                        SpiSegment::Transfer(&mut hdr_rx[..hdr_len], &hdr[..hdr_len]),
+                        SpiSegment::Transfer(&mut ws_rx, &ws_tx),
+                        SpiSegment::Transfer(&mut dst[offset..offset + chunk], &tx_dummy[..chunk]),
+                    ];
+                    self.spi.transaction(&mut segs)?;
+                } else {
+                    let mut segs = [
+                        SpiSegment::Transfer(&mut hdr_rx[..hdr_len], &hdr[..hdr_len]),
+                        SpiSegment::Transfer(&mut dst[offset..offset + chunk], &tx_dummy[..chunk]),
+                    ];
+                    self.spi.transaction(&mut segs)?;
+                }
             }
             self.last_al_event = u16::from_le_bytes([hdr_rx[0], hdr_rx[1]]);
             offset += chunk;

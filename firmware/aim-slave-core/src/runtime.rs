@@ -50,6 +50,12 @@ pub const MAX_ARG_BUF_LEN: usize = 1024;
 /// Maximum number of concurrent dynamic tasks supported on one slave module.
 pub const MAX_TASKS: usize = 16;
 
+/// Maximum concurrent DJI 4-motor task groups per slave (up to 16 DJI motors on one module).
+///
+/// Storing DJI motor configs and dual PID loops in a dedicated fixed pool keeps
+/// `TaskRuntimeState` compact (~112 B instead of ~556 B), cutting static RAM usage in half.
+pub const MAX_DJI_TASKS: usize = 4;
+
 /// Default firmware software revision ASCII string returned for CoE `0x100A:00` (`>= 8`).
 pub const DEFAULT_SW_REV_ASCII: [u8; 3] = *b"008";
 
@@ -96,9 +102,41 @@ pub struct ActivePeripheralProfile {
     pub dd_can_baudrate: Option<u8>,
 }
 
-// TODO(phase-2): move DJI motor PID arrays into a dedicated no_std fixed pool to shrink
-// TaskRuntimeState from ~556 B to ~112 B and dramatically reduce STM32H750 RAM/Flash usage.
-#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+struct DjiMotorRuntime {
+    cfg: DjiMotorTaskConfig,
+    fb: DjiMotorGroupFeedback,
+    offline_ticks: [u16; 4],
+    speed_pids: [PidController; 4],
+    angle_pids: [PidController; 4],
+    last_cmd: DjiMotorGroupCmd,
+    tick_div: u16,
+}
+
+impl DjiMotorRuntime {
+    fn from_config(cfg: DjiMotorTaskConfig) -> Self {
+        let mut speed_pids = [PidController::default(); 4];
+        let mut angle_pids = [PidController::default(); 4];
+        for i in 0..4 {
+            if let Some(p) = cfg.motors[i].speed_pid {
+                speed_pids[i] = PidController::new(p);
+            }
+            if let Some(p) = cfg.motors[i].angle_pid {
+                angle_pids[i] = PidController::new(p);
+            }
+        }
+        Self {
+            cfg,
+            fb: DjiMotorGroupFeedback::default(),
+            offline_ticks: [DEFAULT_DEVICE_TIMEOUT_TICKS; 4],
+            speed_pids,
+            angle_pids,
+            last_cmd: DjiMotorGroupCmd::default(),
+            tick_div: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum TaskRuntimeState {
     DjiRc {
@@ -129,13 +167,7 @@ enum TaskRuntimeState {
         offline_ticks: u16,
     },
     DjiMotor {
-        cfg: DjiMotorTaskConfig,
-        fb: DjiMotorGroupFeedback,
-        offline_ticks: [u16; 4],
-        speed_pids: [PidController; 4],
-        angle_pids: [PidController; 4],
-        last_cmd: DjiMotorGroupCmd,
-        tick_div: u16,
+        slot: u8,
     },
     DmMotor {
         cfg: DmMotorTaskConfig,
@@ -190,7 +222,12 @@ struct ActiveTask {
 }
 
 impl ActiveTask {
-    fn from_kind(kind: TaskKind, pdoread_offset: usize, pdowrite_offset: usize) -> Self {
+    fn from_kind(
+        kind: TaskKind,
+        pdoread_offset: usize,
+        pdowrite_offset: usize,
+        dji_slot: Option<u8>,
+    ) -> Self {
         let pdo_read_len = kind.pdo_read_len();
         let pdo_write_len = kind.pdo_write_len();
         let state = match kind {
@@ -221,27 +258,9 @@ impl ActiveTask {
                 press_deci_mbar: 0,
                 offline_ticks: DEFAULT_DEVICE_TIMEOUT_TICKS,
             },
-            TaskKind::DjiMotor(cfg) => {
-                let mut speed_pids = [PidController::default(); 4];
-                let mut angle_pids = [PidController::default(); 4];
-                for i in 0..4 {
-                    if let Some(p) = cfg.motors[i].speed_pid {
-                        speed_pids[i] = PidController::new(p);
-                    }
-                    if let Some(p) = cfg.motors[i].angle_pid {
-                        angle_pids[i] = PidController::new(p);
-                    }
-                }
-                TaskRuntimeState::DjiMotor {
-                    cfg,
-                    fb: DjiMotorGroupFeedback::default(),
-                    offline_ticks: [DEFAULT_DEVICE_TIMEOUT_TICKS; 4],
-                    speed_pids,
-                    angle_pids,
-                    last_cmd: DjiMotorGroupCmd::default(),
-                    tick_div: 0,
-                }
-            }
+            TaskKind::DjiMotor(_) => TaskRuntimeState::DjiMotor {
+                slot: dji_slot.unwrap_or(0),
+            },
             TaskKind::DmMotor(cfg) => TaskRuntimeState::DmMotor {
                 cfg,
                 raw_fb: [0u8; 8],
@@ -362,9 +381,11 @@ pub struct UniversalSlaveRuntime {
     arg_received_bits: [u8; MAX_ARG_BUF_LEN / 8],
     echo_frame: ArgTransferFrame,
 
-    // Active dynamic tasks
+    // Active dynamic tasks (compact enum) + dedicated DJI motor PID pool
     tasks: [Option<ActiveTask>; MAX_TASKS],
+    dji_pool: [Option<DjiMotorRuntime>; MAX_DJI_TASKS],
     task_count: usize,
+    dji_count: usize,
     peripheral_profile: ActivePeripheralProfile,
     config_generation: u32,
     cycle_count: u64,
@@ -385,7 +406,9 @@ impl UniversalSlaveRuntime {
             arg_received_bits: [0u8; MAX_ARG_BUF_LEN / 8],
             echo_frame: ArgTransferFrame::default(),
             tasks: [const { None }; MAX_TASKS],
+            dji_pool: [const { None }; MAX_DJI_TASKS],
             task_count: 0,
+            dji_count: 0,
             peripheral_profile: ActivePeripheralProfile::default(),
             config_generation: 0,
             cycle_count: 0,
@@ -480,8 +503,10 @@ impl UniversalSlaveRuntime {
         self.arg_received_bits.fill(0);
         self.echo_frame = ArgTransferFrame::default();
         self.task_count = 0;
+        self.dji_count = 0;
         self.peripheral_profile = ActivePeripheralProfile::default();
         self.tasks.fill(None);
+        self.dji_pool.fill(None);
     }
 
     /// Process one cyclic EtherCAT wire exchange (`rx_wire` = Master->Slave, `tx_wire` = Slave->Master).
@@ -544,24 +569,24 @@ impl UniversalSlaveRuntime {
 
         for task in self.tasks.iter_mut().take(self.task_count).flatten() {
             match &mut task.state {
-                TaskRuntimeState::DjiMotor {
-                    cfg,
-                    speed_pids,
-                    angle_pids,
-                    last_cmd,
-                    ..
-                } => {
-                    if cfg.connection_lost_write_action == ConnectionLostAction::ResetToDefault {
-                        *last_cmd = DjiMotorGroupCmd::default();
-                        for p in speed_pids.iter_mut() {
+                TaskRuntimeState::DjiMotor { slot } => {
+                    if let Some(dji) = self
+                        .dji_pool
+                        .get_mut(usize::from(*slot))
+                        .and_then(Option::as_mut)
+                        && dji.cfg.connection_lost_write_action
+                            == ConnectionLostAction::ResetToDefault
+                    {
+                        dji.last_cmd = DjiMotorGroupCmd::default();
+                        for p in dji.speed_pids.iter_mut() {
                             p.reset();
                         }
-                        for p in angle_pids.iter_mut() {
+                        for p in dji.angle_pids.iter_mut() {
                             p.reset();
                         }
                         let _ = out.push_can(CanFrame::standard(
-                            CanBusId::from_inst(cfg.can_inst),
-                            cfg.can_packet_id,
+                            CanBusId::from_inst(dji.cfg.can_inst),
+                            dji.cfg.can_packet_id,
                             [0u8; 8],
                         ));
                     }
@@ -672,22 +697,24 @@ impl UniversalSlaveRuntime {
     pub fn on_can_rx(&mut self, frame: &CanFrame) {
         for task in self.tasks.iter_mut().take(self.task_count).flatten() {
             match &mut task.state {
-                TaskRuntimeState::DjiMotor {
-                    cfg,
-                    fb,
-                    offline_ticks,
-                    ..
-                } => {
-                    if CanBusId::from_inst(cfg.can_inst) != frame.bus {
+                TaskRuntimeState::DjiMotor { slot } => {
+                    let Some(dji) = self
+                        .dji_pool
+                        .get_mut(usize::from(*slot))
+                        .and_then(Option::as_mut)
+                    else {
+                        continue;
+                    };
+                    if CanBusId::from_inst(dji.cfg.can_inst) != frame.bus {
                         continue;
                     }
-                    for (i, slot) in cfg.motors.iter().enumerate() {
-                        if slot.is_enabled() && slot.can_id == frame.id {
-                            fb.motors[i] =
+                    for (i, motor_slot) in dji.cfg.motors.iter().enumerate() {
+                        if motor_slot.is_enabled() && motor_slot.can_id == frame.id {
+                            dji.fb.motors[i] =
                                 aim_ecat_protocol::devices::dji::DjiMotorFeedback::decode_raw_can(
                                     &frame.data,
                                 );
-                            offline_ticks[i] = 0;
+                            dji.offline_ticks[i] = 0;
                         }
                     }
                 }
@@ -928,6 +955,9 @@ impl UniversalSlaveRuntime {
         let mut write_cursor = 0usize;
         let mut profile = ActivePeripheralProfile::default();
         self.task_count = 0;
+        self.dji_count = 0;
+        self.tasks.fill(None);
+        self.dji_pool.fill(None);
 
         for i in 0..count {
             let kind = TaskKind::decode_sdo_entry(&mut r)?;
@@ -998,7 +1028,25 @@ impl UniversalSlaveRuntime {
                     profile.can1_active = true;
                 }
             }
-            self.tasks[i] = Some(ActiveTask::from_kind(kind, read_cursor, write_cursor));
+            let dji_slot = if let TaskKind::DjiMotor(cfg) = kind {
+                if self.dji_count >= MAX_DJI_TASKS {
+                    return Err(PdoError::InvalidParameter(
+                        "DJI motor task count exceeds MAX_DJI_TASKS",
+                    ));
+                }
+                let slot = self.dji_count;
+                self.dji_pool[slot] = Some(DjiMotorRuntime::from_config(cfg));
+                self.dji_count += 1;
+                Some(slot as u8)
+            } else {
+                None
+            };
+            self.tasks[i] = Some(ActiveTask::from_kind(
+                kind,
+                read_cursor,
+                write_cursor,
+                dji_slot,
+            ));
             read_cursor += rlen;
             write_cursor += wlen;
             self.task_count = i + 1;
@@ -1027,13 +1075,17 @@ impl UniversalSlaveRuntime {
                 | TaskRuntimeState::SuperCap { offline_ticks, .. } => {
                     *offline_ticks = offline_ticks.saturating_add(1);
                 }
-                TaskRuntimeState::DjiMotor {
-                    offline_ticks, fb, ..
-                } => {
-                    for (tick, motor) in offline_ticks.iter_mut().zip(&mut fb.motors) {
-                        *tick = tick.saturating_add(1);
-                        if *tick >= DEFAULT_DEVICE_TIMEOUT_TICKS {
-                            motor.online = 0;
+                TaskRuntimeState::DjiMotor { slot } => {
+                    if let Some(dji) = self
+                        .dji_pool
+                        .get_mut(usize::from(*slot))
+                        .and_then(Option::as_mut)
+                    {
+                        for (tick, motor) in dji.offline_ticks.iter_mut().zip(&mut dji.fb.motors) {
+                            *tick = tick.saturating_add(1);
+                            if *tick >= DEFAULT_DEVICE_TIMEOUT_TICKS {
+                                motor.online = 0;
+                            }
                         }
                     }
                 }
@@ -1155,55 +1207,56 @@ impl UniversalSlaveRuntime {
                         let _ = w.write_u8(u8::from(*offline_ticks < DEFAULT_DEVICE_TIMEOUT_TICKS));
                     }
                 }
-                TaskRuntimeState::DjiMotor {
-                    cfg,
-                    fb,
-                    speed_pids,
-                    angle_pids,
-                    last_cmd,
-                    tick_div,
-                    ..
-                } => {
-                    let mask = cfg.enabled_mask();
+                TaskRuntimeState::DjiMotor { slot } => {
+                    let Some(dji) = self
+                        .dji_pool
+                        .get_mut(usize::from(*slot))
+                        .and_then(Option::as_mut)
+                    else {
+                        continue;
+                    };
+                    let mask = dji.cfg.enabled_mask();
                     if let Ok(cmd) = DjiMotorGroupCmd::decode_pdo(rx, woff, mask) {
-                        *last_cmd = cmd;
+                        dji.last_cmd = cmd;
                     }
-                    let period = cfg.control_period.max(1);
-                    *tick_div = tick_div.wrapping_add(1);
-                    if *tick_div >= period {
-                        *tick_div = 0;
+                    let period = dji.cfg.control_period.max(1);
+                    dji.tick_div = dji.tick_div.wrapping_add(1);
+                    if dji.tick_div >= period {
+                        dji.tick_div = 0;
                         let mut currents = [0i16; 4];
                         for i in 0..4 {
                             if !mask[i] {
                                 continue;
                             }
-                            let c = last_cmd.motors[i];
+                            let c = dji.last_cmd.motors[i];
                             if c.enable == 0 {
-                                speed_pids[i].reset();
-                                angle_pids[i].reset();
+                                dji.speed_pids[i].reset();
+                                dji.angle_pids[i].reset();
                                 currents[i] = 0;
                                 continue;
                             }
-                            currents[i] = match cfg.motors[i].control_type {
+                            currents[i] = match dji.cfg.motors[i].control_type {
                                 DjiControlType::Current => c.cmd,
-                                DjiControlType::Speed => speed_pids[i]
-                                    .update(c.cmd as f32, fb.motors[i].rpm as f32)
+                                DjiControlType::Speed => dji.speed_pids[i]
+                                    .update(c.cmd as f32, dji.fb.motors[i].rpm as f32)
                                     as i16,
                                 DjiControlType::SingleRoundPosition => {
-                                    let target_rpm = angle_pids[i]
-                                        .update_single_round_ecd(c.cmd, fb.motors[i].ecd);
-                                    speed_pids[i].update(target_rpm, fb.motors[i].rpm as f32) as i16
+                                    let target_rpm = dji.angle_pids[i]
+                                        .update_single_round_ecd(c.cmd, dji.fb.motors[i].ecd);
+                                    dji.speed_pids[i]
+                                        .update(target_rpm, dji.fb.motors[i].rpm as f32)
+                                        as i16
                                 }
                             };
                         }
                         let raw = encode_dji_raw_can_group_cmd(currents);
                         let _ = out.push_can(CanFrame::standard(
-                            CanBusId::from_inst(cfg.can_inst),
-                            cfg.can_packet_id,
+                            CanBusId::from_inst(dji.cfg.can_inst),
+                            dji.cfg.can_packet_id,
                             raw,
                         ));
                     }
-                    let _ = fb.encode_pdo(tx, roff, mask);
+                    let _ = dji.fb.encode_pdo(tx, roff, mask);
                 }
                 TaskRuntimeState::DmMotor {
                     cfg,
@@ -1640,5 +1693,19 @@ mod tests {
         assert!(out.reboot_requested);
         assert_eq!(rt.phase(), SlavePhase::ReceivingArgs);
         assert_eq!(rt.task_count(), 0);
+    }
+
+    #[test]
+    fn runtime_struct_stays_compact_with_dji_pool() {
+        assert!(
+            core::mem::size_of::<TaskRuntimeState>() <= 160,
+            "TaskRuntimeState grew to {} B",
+            core::mem::size_of::<TaskRuntimeState>()
+        );
+        assert!(
+            core::mem::size_of::<UniversalSlaveRuntime>() <= 6144,
+            "UniversalSlaveRuntime grew to {} B",
+            core::mem::size_of::<UniversalSlaveRuntime>()
+        );
     }
 }

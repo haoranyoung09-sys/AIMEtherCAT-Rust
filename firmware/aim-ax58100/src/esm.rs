@@ -156,23 +156,31 @@ impl<SPI: EscSpiBus> Ax58100Controller<SPI> {
         ) {
             let sm0_cfg = self.read_sm(addr::SM0_BASE)?;
             if sm0_cfg.is_enabled() && sm0_cfg.is_mailbox_full() {
-                self.sm0 = sm0_cfg;
-                self.sm1 = self.read_sm(addr::SM1_BASE)?;
-                let read_len =
-                    (usize::from(self.sm0.length)).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
-                self.esc
-                    .read(self.sm0.start_addr, &mut self.mbx_rx_buf[..read_len])?;
-
-                if let Some(_reply_len) = handle_coe_mailbox(
-                    &self.mbx_rx_buf[..read_len],
-                    &mut self.mbx_tx_buf[..MAX_MBX_SIZE],
-                    runtime,
-                ) {
-                    let write_len =
-                        (usize::from(self.sm1.length)).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
+                let sm1_cfg = self.read_sm(addr::SM1_BASE)?;
+                // Only pop SM0 and write a reply when SM1 is free so we never overwrite an
+                // unread mailbox reply waiting for the master.
+                if sm1_cfg.is_enabled() && !sm1_cfg.is_mailbox_full() {
+                    self.sm0 = sm0_cfg;
+                    self.sm1 = sm1_cfg;
+                    let read_len =
+                        usize::from(self.sm0.length).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
                     self.esc
-                        .write(self.sm1.start_addr, &self.mbx_tx_buf[..write_len])?;
-                    res.mailbox_handled = true;
+                        .read(self.sm0.start_addr, &mut self.mbx_rx_buf[..read_len])?;
+
+                    if let Some(reply_len) = handle_coe_mailbox(
+                        &self.mbx_rx_buf[..read_len],
+                        &mut self.mbx_tx_buf[..MAX_MBX_SIZE],
+                        runtime,
+                    ) {
+                        let write_len =
+                            usize::from(self.sm1.length).clamp(MIN_COE_SDO_FRAME_LEN, MAX_MBX_SIZE);
+                        if reply_len < write_len {
+                            self.mbx_tx_buf[reply_len..write_len].fill(0);
+                        }
+                        self.esc
+                            .write(self.sm1.start_addr, &self.mbx_tx_buf[..write_len])?;
+                        res.mailbox_handled = true;
+                    }
                 }
             }
         }
@@ -193,27 +201,31 @@ impl<SPI: EscSpiBus> Ax58100Controller<SPI> {
             }
         }
 
-        // 4. Cyclic Process Data Exchange (SM2 -> runtime -> SM3)
+        // 4. Cyclic Process Data Exchange (SM2 -> runtime -> SM3), gated by SM2_EVENT so fallback
+        // periodic polls never double-step PID loops on stale RxPDO data.
         if self.al_state == AlState::Op {
-            let rx_len = runtime.spec().rx_wire_len();
-            let tx_len = runtime.spec().tx_wire_len();
+            let sm2_updated = (self.esc.last_al_event() & al_event::SM2_EVENT) != 0;
+            if sm2_updated {
+                let rx_len = runtime.spec().rx_wire_len();
+                let tx_len = runtime.spec().tx_wire_len();
 
-            if usize::from(self.sm2.length) >= rx_len {
-                self.esc
-                    .read(self.sm2.start_addr, &mut self.rx_pdo_buf[..rx_len])?;
+                if usize::from(self.sm2.length) >= rx_len {
+                    self.esc
+                        .read(self.sm2.start_addr, &mut self.rx_pdo_buf[..rx_len])?;
+                }
+
+                runtime.on_pdo_exchange(
+                    &self.rx_pdo_buf[..rx_len],
+                    &mut self.tx_pdo_buf[..tx_len],
+                    outputs,
+                );
+
+                if usize::from(self.sm3.length) >= tx_len {
+                    self.esc
+                        .write(self.sm3.start_addr, &self.tx_pdo_buf[..tx_len])?;
+                }
+                res.pdo_exchanged = true;
             }
-
-            runtime.on_pdo_exchange(
-                &self.rx_pdo_buf[..rx_len],
-                &mut self.tx_pdo_buf[..tx_len],
-                outputs,
-            );
-
-            if usize::from(self.sm3.length) >= tx_len {
-                self.esc
-                    .write(self.sm3.start_addr, &self.tx_pdo_buf[..tx_len])?;
-            }
-            res.pdo_exchanged = true;
         } else if self.al_state == AlState::SafeOp {
             // In SAFE-OP, keep TxPDO initialized with current slave_status so master sees valid inputs
             let tx_len = runtime.spec().tx_wire_len();
@@ -326,5 +338,78 @@ impl<SPI: EscSpiBus> Ax58100Controller<SPI> {
         let val = state.as_u16() | if error { AlState::ERROR_BIT } else { 0 };
         self.esc.write_u16(addr::AL_STATUS, val)?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "sim"))]
+mod tests {
+    use aim_ecat_protocol::pdo::AimModuleSpec;
+
+    use super::*;
+    use crate::sim::SimulatedAx58100;
+
+    #[test]
+    fn poll_gates_pdo_on_sm2_event_and_respects_sm1_backpressure() {
+        let spec = AimModuleSpec::H750_UNIVERSAL;
+        let esc = SimulatedAx58100::new(spec.rx_wire_len(), spec.tx_wire_len());
+        let mut ctrl = Ax58100Controller::new(esc);
+        let mut rt = UniversalSlaveRuntime::new(4587574, spec);
+        let mut out = SlaveOutputs::new();
+
+        ctrl.init().unwrap();
+        ctrl.esc_mut()
+            .inner_mut()
+            .master_request_state(AlState::PreOp);
+        ctrl.poll(&mut rt, &mut out).unwrap();
+        assert_eq!(ctrl.al_state(), AlState::PreOp);
+
+        // First SDO request fills SM1; a second request while SM1 is still unread MUST NOT
+        // overwrite SM1 until the master reads the first reply.
+        ctrl.esc_mut()
+            .inner_mut()
+            .master_post_sdo_read(0x1018, 0x04);
+        let r1 = ctrl.poll(&mut rt, &mut out).unwrap();
+        assert!(r1.mailbox_handled);
+
+        ctrl.esc_mut()
+            .inner_mut()
+            .master_post_sdo_read(0x100A, 0x00);
+        let r2 = ctrl.poll(&mut rt, &mut out).unwrap();
+        assert!(
+            !r2.mailbox_handled,
+            "must not overwrite unread SM1 mailbox reply"
+        );
+
+        let mut buf = [0u8; 8];
+        let (_, n) = ctrl
+            .esc_mut()
+            .inner_mut()
+            .master_read_sdo_response(&mut buf)
+            .unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()), 4587574);
+
+        // Now SM1 is free, so the pending SM0 request (0x100A:00) is serviced on the next poll
+        let r3 = ctrl.poll(&mut rt, &mut out).unwrap();
+        assert!(r3.mailbox_handled);
+
+        // Transition to SAFE-OP -> OP
+        ctrl.esc_mut()
+            .inner_mut()
+            .master_request_state(AlState::SafeOp);
+        ctrl.poll(&mut rt, &mut out).unwrap();
+        ctrl.esc_mut().inner_mut().master_request_state(AlState::Op);
+        let r_op = ctrl.poll(&mut rt, &mut out).unwrap();
+        assert_eq!(ctrl.al_state(), AlState::Op);
+        // No RxPDO written yet -> SM2_EVENT is clear, so fallback poll must not run on_pdo_exchange
+        assert!(!r_op.pdo_exchanged);
+
+        // Writing RxPDO sets SM2_EVENT -> next poll exchanges once, second poll without new RxPDO skips
+        let rx = [0u8; 81];
+        ctrl.esc_mut().inner_mut().master_write_rxpdo(&rx);
+        let r_ex1 = ctrl.poll(&mut rt, &mut out).unwrap();
+        assert!(r_ex1.pdo_exchanged);
+        let r_ex2 = ctrl.poll(&mut rt, &mut out).unwrap();
+        assert!(!r_ex2.pdo_exchanged);
     }
 }
